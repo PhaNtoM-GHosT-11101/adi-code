@@ -1,0 +1,7 @@
+/target/
+*.log
+*.swp
+*.swo
+.DS_Store
+config.json
+.env
