@@ -1,3 +1,5 @@
+//! Configuration, cookie header parsing, per-problem drafts, and personal notes storage.
+
 use crate::models::AppConfig;
 use std::fs;
 use std::path::PathBuf;
@@ -134,4 +136,24 @@ pub fn parse_cookie_header(raw: &str) -> (Option<String>, Option<String>) {
         }
     }
     (session, csrf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_cookie_header;
+
+    #[test]
+    fn parses_full_cookie_header() {
+        let raw = "Cookie: foo=bar; LEETCODE_SESSION=abc.def.ghi; csrftoken=tok123; baz=1";
+        let (sess, csrf) = parse_cookie_header(raw);
+        assert_eq!(sess.as_deref(), Some("abc.def.ghi"));
+        assert_eq!(csrf.as_deref(), Some("tok123"));
+    }
+
+    #[test]
+    fn handles_missing_values() {
+        let (sess, csrf) = parse_cookie_header("foo=bar; LEETCODE_SESSION=");
+        assert!(sess.is_none());
+        assert!(csrf.is_none());
+    }
 }

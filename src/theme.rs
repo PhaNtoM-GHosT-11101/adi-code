@@ -1,3 +1,5 @@
+//! Built-in color themes and live opacity/transparency engine for ADI Code.
+
 use eframe::egui::{self, Color32, Stroke};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

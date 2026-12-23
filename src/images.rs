@@ -1,3 +1,5 @@
+//! Background diagram downloader and disk cache for LeetCode `<img>` assets.
+
 use crate::config::cache_dir;
 use eframe::egui::ColorImage;
 use reqwest::blocking::Client;

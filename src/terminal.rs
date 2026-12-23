@@ -1,3 +1,5 @@
+//! Timeout-guarded local Python 3 and bash command runner for the integrated terminal.
+
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

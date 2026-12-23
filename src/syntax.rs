@@ -1,3 +1,5 @@
+//! Lightweight live syntax highlighter for `egui::TextEdit::layouter`.
+
 use crate::theme::Theme;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{FontFamily, FontId};

@@ -1,3 +1,5 @@
+//! ADI Code — Fast, low-RAM native Rust desktop IDE for LeetCode.
+
 mod api;
 mod app;
 mod cache;
@@ -6,9 +8,10 @@ mod editor;
 mod html;
 mod images;
 mod models;
+mod snippets;
 mod syntax;
-mod theme;
 mod terminal;
+mod theme;
 
 use app::AdiCodeApp;
 use eframe::egui;
@@ -22,6 +25,8 @@ fn main() -> eframe::Result<()> {
             .with_inner_size([1460.0, 900.0])
             .with_min_inner_size([720.0, 480.0]),
         renderer: eframe::Renderer::Glow,
+        // Prevent Wayland/Hyprland eglSwapBuffers frame-callback stalls that trigger ANR dialogs.
+        vsync: false,
         ..Default::default()
     };
 

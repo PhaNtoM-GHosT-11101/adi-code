@@ -546,3 +546,43 @@ fn decode_entity(entity: &str) -> String {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_superscripts_and_inline_code() {
+        let blocks = parse_html_blocks("<p>Constraint: <code>-10<sup>9</sup> &le; x &le; 10<sup>9</sup></code></p>");
+        assert_eq!(blocks.len(), 1);
+        let text = html_to_text("<p>Constraint: -10<sup>9</sup> &le; x &le; 10<sup>9</sup></p>");
+        assert!(text.contains("10⁹"));
+        assert!(text.contains("≤"));
+    }
+
+    #[test]
+    fn extracts_image_diagrams() {
+        let blocks = parse_html_blocks(
+            r#"<p>See diagram:<img src="https://assets.leetcode.com/uploads/test.png" alt="Tree" /></p>"#,
+        );
+        let has_img = blocks.iter().any(|b| matches!(
+            b,
+            DocBlock::Image { url, alt }
+                if url == "https://assets.leetcode.com/uploads/test.png" && alt == "Tree"
+        ));
+        assert!(has_img);
+    }
+
+    #[test]
+    fn preserves_pre_example_blocks() {
+        let blocks = parse_html_blocks("<pre><strong>Input:</strong> nums = [2,7,11,15]\n<strong>Output:</strong> [0,1]</pre>");
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            DocBlock::CodeBlock(c) => {
+                assert!(c.contains("Input: nums = [2,7,11,15]"));
+                assert!(c.contains("Output: [0,1]"));
+            }
+            _ => panic!("expected CodeBlock"),
+        }
+    }
+}

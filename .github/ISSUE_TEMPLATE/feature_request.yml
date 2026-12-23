@@ -1,0 +1,11 @@
+name: Feature Request
+description: Suggest a new feature, theme, shortcut, or improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Feature Description
+      description: What would you like ADI Code to do, and why would it help?
+    validations:
+      required: true

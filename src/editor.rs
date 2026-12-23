@@ -1,3 +1,6 @@
+//! VS Code-style smart editor helpers: auto-indent, multi-line Tab/Shift+Tab,
+//! smart Backspace, auto-closing pairs, comments, duplicate/delete line, and cursor math.
+
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, Key};
 
@@ -432,5 +435,42 @@ fn toggle_comment_lines(
         CCursorRange::one(CCursor::new(new_max))
     } else {
         CCursorRange::two(CCursor::new(new_min), CCursor::new(new_max))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_line_and_col() {
+        let s = "def foo():\n    return 1\n";
+        assert_eq!(line_col_from_char(s, 0), (1, 1));
+        assert_eq!(line_col_from_char(s, 11), (2, 1));
+        assert_eq!(line_col_from_char(s, 15), (2, 5));
+    }
+
+    #[test]
+    fn indents_and_dedents_multiline() {
+        let mut s = "a = 1\nb = 2".to_string();
+        let len = s.len();
+        let r = indent_lines(&mut s, 0, len);
+        assert_eq!(s, "    a = 1\n    b = 2");
+        assert_eq!(r.secondary.index, 4);
+        assert_eq!(r.primary.index, 19);
+        let len = s.len();
+        dedent_lines(&mut s, 0, len);
+        assert_eq!(s, "a = 1\nb = 2");
+    }
+
+    #[test]
+    fn toggles_python_comments() {
+        let mut s = "    x = 1\n    y = 2".to_string();
+        let len = s.len();
+        toggle_comment_lines(&mut s, 0, len, "# ");
+        assert_eq!(s, "    # x = 1\n    # y = 2");
+        let len = s.len();
+        toggle_comment_lines(&mut s, 0, len, "# ");
+        assert_eq!(s, "    x = 1\n    y = 2");
     }
 }

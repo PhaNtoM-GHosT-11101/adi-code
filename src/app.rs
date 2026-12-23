@@ -1,3 +1,5 @@
+//! Main `eframe`/`egui` application state, layout panels, command palette, and event loop.
+
 use crate::api;
 use crate::cache;
 use crate::config;
@@ -5,9 +7,10 @@ use crate::editor;
 use crate::html::{self, DocBlock, RichSpan};
 use crate::images;
 use crate::models::{
-    AppConfig, Difficulty, JudgeResult, ProblemDetail, ProblemStatus, ProblemSummary,
-    SubmissionItem, UserProfile,
+    AppConfig, DailyChallenge, Difficulty, JudgeResult, ProblemDetail, ProblemStatus,
+    ProblemSummary, SubmissionItem, UserProfile,
 };
+use crate::snippets;
 use crate::syntax;
 use crate::terminal::{self, CmdOutput};
 use crate::theme::{self, Theme, THEMES};
@@ -41,6 +44,7 @@ enum WorkerMsg {
         is_scratchpad: bool,
         output: CmdOutput,
     },
+    DailyLoaded(Result<DailyChallenge, String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +92,9 @@ pub struct AdiCodeApp {
     show_secrets: bool,
     auth_error: Option<String>,
     checking_auth: bool,
+
+    // Daily challenge
+    daily: Option<DailyChallenge>,
 
     // Problem bank
     problems: Vec<ProblemSummary>,
@@ -192,6 +199,7 @@ impl AdiCodeApp {
             show_secrets: false,
             auth_error: None,
             checking_auth: false,
+            daily: None,
             problems: cached_problems,
             filtered_indices: Vec::new(),
             search_query: String::new(),
@@ -260,6 +268,7 @@ impl AdiCodeApp {
         if app.config.has_auth() {
             app.trigger_verify_auth();
         }
+        app.trigger_fetch_daily();
         if app.problems.is_empty() {
             app.trigger_refresh_problems();
         } else {
@@ -345,6 +354,15 @@ impl AdiCodeApp {
         thread::spawn(move || {
             let res = api::verify_auth(&cfg);
             let _ = tx.send(WorkerMsg::AuthChecked(res));
+        });
+    }
+
+    fn trigger_fetch_daily(&mut self) {
+        let cfg = self.config.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let res = api::fetch_daily_challenge(&cfg);
+            let _ = tx.send(WorkerMsg::DailyLoaded(res));
         });
     }
 
@@ -808,6 +826,11 @@ impl AdiCodeApp {
                         }
                     }
                 }
+                WorkerMsg::DailyLoaded(res) => {
+                    if let Ok(d) = res {
+                        self.daily = Some(d);
+                    }
+                }
             }
         }
     }
@@ -991,6 +1014,21 @@ impl AdiCodeApp {
                     {
                         self.config.show_bottom = true;
                         self.bottom_tab = BottomTab::Terminal;
+                    }
+                    if let Some(daily) = self.daily.clone() {
+                        if ui
+                            .small_button(RichText::new("📅 Daily").color(t.amber))
+                            .on_hover_text(format!(
+                                "Daily ({}) — #{}. {} [{}]",
+                                daily.date,
+                                daily.frontend_id,
+                                daily.title,
+                                daily.difficulty.label()
+                            ))
+                            .clicked()
+                        {
+                            self.select_problem(daily.title_slug);
+                        }
                     }
                     if ui
                         .small_button("Reset Layout")
@@ -1911,6 +1949,25 @@ impl AdiCodeApp {
                                 {
                                     self.reset_starter_code();
                                 }
+
+                                ui.menu_button(
+                                    RichText::new("Snippets").size(11.5),
+                                    |ui| {
+                                        for snip in snippets::SNIPPETS {
+                                            if ui.button(snip.name).clicked() {
+                                                if !self.code.ends_with('\n') && !self.code.is_empty() {
+                                                    self.code.push('\n');
+                                                }
+                                                self.code.push('\n');
+                                                self.code.push_str(snip.python);
+                                                self.dirty_draft = true;
+                                                self.last_edit_at = Some(Instant::now());
+                                                self.draft_status = "Inserted snippet".to_string();
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    },
+                                );
 
                                 ui.label(
                                     RichText::new(format!(
@@ -3207,6 +3264,10 @@ impl eframe::App for AdiCodeApp {
             ctx.request_repaint_after(Duration::from_millis(120));
         } else if self.timer_running {
             ctx.request_repaint_after(Duration::from_millis(500));
+        } else {
+            // Keep the Wayland/Hyprland event loop responsive to xdg_wm_base.ping checks
+            // with near-zero CPU overhead.
+            ctx.request_repaint_after(Duration::from_millis(1000));
         }
 
         let t = self.current_theme();

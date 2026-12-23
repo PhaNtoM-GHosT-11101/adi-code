@@ -1,7 +1,11 @@
+//! LeetCode GraphQL and REST API client for ADI Code.
+//!
+//! All requests run on background threads from the UI so rendering never blocks.
+
 use crate::html::html_to_text;
 use crate::models::{
-    AppConfig, CodeSnippet, Difficulty, JudgeResult, ProblemDetail, ProblemStatus, ProblemSummary,
-    SubmissionItem, UserProfile,
+    AppConfig, CodeSnippet, DailyChallenge, Difficulty, JudgeResult, ProblemDetail, ProblemStatus,
+    ProblemSummary, SubmissionItem, UserProfile,
 };
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, USER_AGENT};
@@ -597,6 +601,40 @@ pub fn fetch_submissions(cfg: &AppConfig, slug: &str) -> Result<Vec<SubmissionIt
         }
     }
     Ok(out)
+}
+
+/// Fetches today's LeetCode Daily Coding Challenge metadata.
+pub fn fetch_daily_challenge(cfg: &AppConfig) -> Result<DailyChallenge, String> {
+    let query = json!({
+        "query": r#"
+            query questionOfToday {
+                activeDailyCodingChallengeQuestion {
+                    date
+                    question {
+                        questionFrontendId
+                        title
+                        titleSlug
+                        difficulty
+                    }
+                }
+            }
+        "#
+    });
+
+    let val = graphql_post(cfg, "/problemset/", query)?;
+    let d = &val["data"]["activeDailyCodingChallengeQuestion"];
+    let q = &d["question"];
+    let slug = q["titleSlug"].as_str().unwrap_or("").to_string();
+    if slug.is_empty() {
+        return Err("Daily challenge unavailable.".to_string());
+    }
+    Ok(DailyChallenge {
+        date: d["date"].as_str().unwrap_or("").to_string(),
+        frontend_id: q["questionFrontendId"].as_str().unwrap_or("").to_string(),
+        title: q["title"].as_str().unwrap_or("").to_string(),
+        title_slug: slug,
+        difficulty: Difficulty::from_str(q["difficulty"].as_str().unwrap_or("Medium")),
+    })
 }
 
 fn json_string_array(v: &Value) -> Vec<String> {

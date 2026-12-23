@@ -1,4 +1,16 @@
+//! Core data models shared across the ADI Code API client, cache, config, and UI.
+
 use serde::{Deserialize, Serialize};
+
+/// Metadata for LeetCode's daily coding challenge.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyChallenge {
+    pub date: String,
+    pub frontend_id: String,
+    pub title: String,
+    pub title_slug: String,
+    pub difficulty: Difficulty,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Difficulty {

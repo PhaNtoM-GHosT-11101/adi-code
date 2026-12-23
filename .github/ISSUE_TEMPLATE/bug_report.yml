@@ -1,0 +1,23 @@
+name: Bug Report
+description: Report a crash, rendering issue, or unexpected behavior in ADI Code
+labels: ["bug"]
+body:
+  - type: input
+    id: os
+    attributes:
+      label: OS & Desktop / Compositor
+      placeholder: e.g. Arch Linux (Omarchy / Hyprland)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear summary of the bug and steps to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Terminal output / error logs (remove any cookies!)
+      render: text

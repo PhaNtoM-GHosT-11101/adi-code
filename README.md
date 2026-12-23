@@ -5,6 +5,7 @@
 **Blazing-fast, low-RAM native Rust desktop IDE for LeetCode.**  
 No Electron. No browser lag. Just **12 MB** of pure native speed.
 
+[![CI](https://github.com/PhaNtoM-GHosT-11101/adi-code/actions/workflows/ci.yml/badge.svg)](https://github.com/PhaNtoM-GHosT-11101/adi-code/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![UI](https://img.shields.io/badge/UI-egui%20%2F%20eframe%20(glow)-56d4dd)](https://github.com/emilk/egui)
 [![Binary](https://img.shields.io/badge/Binary-~12%20MB-38d39f)](#-why-adi-code)
@@ -44,6 +45,8 @@ Solving LeetCode in a browser tab eats hundreds of megabytes of RAM and stutters
 
 ### LeetCode Integration
 - **One-request Question Bank sync** with local caching (`~/.cache/adi-code/`) and virtualized scrolling through **3,500+ problems**
+- **📅 Daily Challenge button** in the top bar — one click jumps straight into today's LeetCode Daily
+- **Algorithm Snippets menu** — instant templates for Binary Search, BFS (Grid), DFS/Backtracking, Sliding Window, Union-Find, Dijkstra, Trie, and Memoized DP
 - **Filters**: search `#id`/title/slug (`Ctrl+K`), Difficulty (`Easy`/`Medium`/`Hard`), Status (`Todo`/`Solved`/`Attempted`/`★ Starred`), Free-only toggle, and **Random** picker
 - **Rich Problem Statements**: properly formatted `<pre>` example cards with highlighted `Input:` / `Output:` / `Explanation:`, inline `code` pills, bullet/numbered lists, and Unicode math superscripts (`10⁴`, `-2³¹`, `numsᵢ`)
 - **Inline Diagrams**: downloads LeetCode tree/graph/matrix `<img>` diagrams in the background, caches them locally, scales cleanly, and opens a **click-to-zoom viewer** (`Esc` to close)
@@ -168,19 +171,21 @@ src/
 ├── theme.rs      # 8 curated themes + transparency engine
 ├── cache.rs      # Local JSON caching for instant startup
 ├── config.rs     # Config, cookie header parser, drafts, notes
-└── models.rs     # Core data types
+├── models.rs     # Core data types
+├── snippets.rs   # Built-in algorithm template snippets
+└── tests         # Unit tests via `cargo test`
 ```
 
 ---
 
 ## 🗺️ Roadmap
 
+- [x] **Daily Challenge one-click button** in the top bar
+- [x] **Algorithm template snippets library** (Binary Search, BFS/DFS, Sliding Window, Union-Find, Dijkstra, Trie, DP)
+- [x] **GitHub Actions CI** with `cargo check`, `cargo test`, and release builds
 - [ ] **Vim keybinding mode** (Normal / Insert / Visual motions)
-- [ ] **Local test runner with expected outputs** (offline mode for Airplane/travel coding)
-- [ ] **Daily Challenge badge & Streak tracker** (one-click open LeetCode Daily)
+- [ ] **Local test runner with expected outputs** (offline mode for travel coding)
 - [ ] **Submission Diff Viewer** (side-by-side compare accepted vs failed submissions)
-- [ ] **Language-specific starter templates & snippets** (DP, BFS/DFS, Binary Search, Union-Find)
-- [ ] **GitHub Actions CI** with prebuilt binaries for Linux, macOS, and Windows
 - [ ] **AUR / Homebrew packaging**
 
 ---

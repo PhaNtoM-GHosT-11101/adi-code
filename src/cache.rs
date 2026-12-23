@@ -1,3 +1,5 @@
+//! Local disk cache for the LeetCode question bank and problem details.
+
 use crate::config::cache_dir;
 use crate::models::{ProblemDetail, ProblemSummary};
 use std::fs;
