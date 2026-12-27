@@ -55,7 +55,7 @@ Solving LeetCode in a browser tab eats hundreds of megabytes of RAM and stutters
 - **Inline Diagrams**: downloads LeetCode tree/graph/matrix `<img>` diagrams in the background, caches them locally, scales cleanly, and opens a **click-to-zoom viewer** (`Esc` to close)
 - **Run & Submit** with live polling, pass/fail per testcase, stdout, expected vs actual output, compile/runtime errors, and runtime/memory percentiles
 - **Hints**, **Submissions history**, **Bookmarks (`★`)**, and **auto-saved personal Notes** per problem
-- **✨ Gemini AI Solutions**: dedicated **Answer** tab that auto-generates an approach, complexity badges, step-by-step guide, edge cases, and syntax-highlighted solution code for every problem & language — cached locally with one-click **Copy Code** and **Insert → Editor**
+- **✨ Gemini AI Solutions (On-Demand)**: dedicated **Answer** tab that generates an approach, complexity badges, step-by-step guide, edge cases, and syntax-highlighted solution code **only when you click `✨ Generate Answer`** (never wastes API quota automatically) — cached locally with one-click **Copy Code** and **Insert → Editor**
 - **🔍 AI Code Check & Topic Coach**: click **Check** (or **Explain Error with AI** after a failing Run/Submit) to analyze your written code, pinpoint exact mistakes, explain why they happen, teach the underlying DSA topic/pattern, and apply a suggested fix
 - **📝 Exportable Practice Log**: automatically records every Run, Submit, and AI Check (question #, code written, errors, explanations, topic notes, runtime/memory) and exports cleanly to **Markdown (`.md`)**, **CSV (`.csv`)**, or **JSON (`.json`)** right to `~/Downloads`
 - **Solved Progress Bar** and built-in **Interview Stopwatch Timer**
@@ -112,7 +112,7 @@ cargo build --release
 
 1. Open **Account** (top-right) → **Gemini AI Solutions**.
 2. Paste your Google AI Studio Gemini API key *(or export `GEMINI_API_KEY` in your shell)*.
-3. Choose a model (`gemini-2.5-flash` default) and keep **Auto-generate** checked to automatically generate approaches, complexity, step-by-step guides, edge cases, and solution code in the **`✨ Answer`** tab for every opened problem.
+3. Choose a model (`gemini-2.5-flash` default). Generation is **on-demand only by default** — Gemini is called only when you click **`✨ Generate Answer`** or **`🔍 Check`** (so your API quota is never wasted automatically). An optional **Auto** toggle is available if you ever want auto-generation.
 4. Generated answers are cached locally in `~/.local/share/adi-code/ai_solutions/`, and your API key is stored locally only in `~/.config/adi-code/config.json` (`0600` permissions).
 
 ---
@@ -199,7 +199,7 @@ src/
 
 - [x] **Daily Challenge one-click button** in the top bar
 - [x] **Algorithm template snippets library** (Binary Search, BFS/DFS, Sliding Window, Union-Find, Dijkstra, Trie, DP)
-- [x] **Gemini AI Answer tab** (auto-generated solutions, complexity, steps, edge cases & local cache)
+- [x] **Gemini AI Answer tab** (on-demand button-triggered solutions, complexity, steps, edge cases & local cache)
 - [x] **AI Code Check & Topic Coach** (pinpoint mistakes, explain why, teach the topic & apply fixes)
 - [x] **Exportable Practice Log** (auto-logs Runs, Submits & AI Checks to `.md` / `.csv` / `.json`)
 - [x] **Interactive Coding Arena** (per-variable colors, rainbow brackets, occurrence highlight, indent guides & `1.48×` spacing)

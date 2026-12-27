@@ -3624,7 +3624,7 @@ impl AdiCodeApp {
 
                 ui.checkbox(
                     &mut self.config.auto_generate_ai,
-                    "Auto-generate AI answer when opening every question",
+                    "Auto-generate AI answer when opening a problem (off by default to save quota)",
                 );
 
                 ui.add_space(4.0);
@@ -3683,9 +3683,6 @@ impl AdiCodeApp {
                         } else {
                             self.set_banner("Saved AI settings", false);
                             close_requested = true;
-                        }
-                        if self.ai_solution.is_none() {
-                            self.load_or_request_ai_solution(false);
                         }
                     }
 
@@ -4016,7 +4013,7 @@ impl AdiCodeApp {
 
             if ui
                 .checkbox(&mut self.config.auto_generate_ai, "Auto")
-                .on_hover_text("Automatically generate an answer when opening any problem")
+                .on_hover_text("Off by default to save API quota — click 'Generate Answer' when needed")
                 .changed()
             {
                 let _ = config::save_config(&self.config);
@@ -4236,7 +4233,7 @@ impl AdiCodeApp {
             ui.add_space(8.0);
             ui.label(
                 RichText::new(
-                    "No cached AI answer yet for this problem & language. Click '✨ Generate Answer' above or enable Auto.",
+                    "On-demand mode (saves API quota). Click '✨ Generate Answer' above when you want Gemini to solve this problem.",
                 )
                 .size(stmt_size - 0.5)
                 .color(t.text_muted),

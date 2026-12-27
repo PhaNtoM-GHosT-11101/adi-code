@@ -181,7 +181,7 @@ pub struct AppConfig {
     pub gemini_api_key: String,
     #[serde(default = "default_gemini_model")]
     pub gemini_model: String,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub auto_generate_ai: bool,
     #[serde(default = "default_true")]
     pub var_colors: bool,
@@ -251,7 +251,7 @@ impl Default for AppConfig {
             scratchpad_code: default_scratchpad(),
             gemini_api_key: String::new(),
             gemini_model: default_gemini_model(),
-            auto_generate_ai: true,
+            auto_generate_ai: false,
             var_colors: true,
             show_indent_guides: true,
         }
