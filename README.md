@@ -52,6 +52,7 @@ Solving LeetCode in a browser tab eats hundreds of megabytes of RAM and stutters
 - **Inline Diagrams**: downloads LeetCode tree/graph/matrix `<img>` diagrams in the background, caches them locally, scales cleanly, and opens a **click-to-zoom viewer** (`Esc` to close)
 - **Run & Submit** with live polling, pass/fail per testcase, stdout, expected vs actual output, compile/runtime errors, and runtime/memory percentiles
 - **Hints**, **Submissions history**, **Bookmarks (`★`)**, and **auto-saved personal Notes** per problem
+- **✨ Gemini AI Solutions**: dedicated **AI / Answer** tab that auto-generates an approach, complexity badges, step-by-step guide, edge cases, and syntax-highlighted solution code for every problem & language — cached locally with one-click **Copy Code** and **Insert → Editor**
 - **Solved Progress Bar** and built-in **Interview Stopwatch Timer**
 
 ### Integrated Terminal & Python Practice
@@ -148,6 +149,7 @@ Switch live from **`🎨 Theme`** in the top bar or via the Command Palette (`Ct
 ```mermaid
 flowchart LR
     UI["app.rs (egui/eframe UI)"] --> API["api.rs (LeetCode GraphQL & REST)"]
+    UI --> AI["ai.rs (Gemini AI solutions & cache)"]
     UI --> Editor["editor.rs (Auto-indent, pairs, shortcuts)"]
     UI --> Syntax["syntax.rs (Live highlighter)"]
     UI --> HTML["html.rs (Rich blocks + Unicode math)"]
@@ -163,6 +165,7 @@ src/
 ├── main.rs       # eframe/glow entrypoint, transparency, app_id
 ├── app.rs        # Layout, panels, status bar, command palette, per-pane zoom
 ├── api.rs        # LeetCode GraphQL/REST client (auth, bank, detail, run, submit)
+├── ai.rs         # Google Gemini AI solution generator & local cache
 ├── editor.rs     # VS Code-style auto-indent, Tab/Shift+Tab, pairs, comments
 ├── syntax.rs     # Lightweight live syntax highlighter
 ├── html.rs       # Rich HTML parser (inline code, examples, math, diagrams)

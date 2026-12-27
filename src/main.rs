@@ -1,5 +1,6 @@
 //! ADI Code — Fast, low-RAM native Rust desktop IDE for LeetCode.
 
+mod ai;
 mod api;
 mod app;
 mod cache;

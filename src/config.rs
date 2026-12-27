@@ -55,7 +55,14 @@ pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
     fs::create_dir_all(&dir).map_err(|e| format!("Failed to create config dir: {e}"))?;
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("Failed to serialize config: {e}"))?;
-    fs::write(config_path(), json).map_err(|e| format!("Failed to write config: {e}"))
+    let path = config_path();
+    fs::write(&path, json).map_err(|e| format!("Failed to write config: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
 }
 
 fn safe_name(s: &str) -> String {

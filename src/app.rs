@@ -1,5 +1,6 @@
 //! Main `eframe`/`egui` application state, layout panels, command palette, and event loop.
 
+use crate::ai::{self, AiSolution};
 use crate::api;
 use crate::cache;
 use crate::config;
@@ -45,6 +46,11 @@ enum WorkerMsg {
         output: CmdOutput,
     },
     DailyLoaded(Result<DailyChallenge, String>),
+    AiSolutionLoaded {
+        slug: String,
+        lang_slug: String,
+        result: Result<AiSolution, String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +74,7 @@ enum StatusFilter {
 enum CenterTab {
     Description,
     Hints,
+    AiAnswer,
     Notes,
     Submissions,
 }
@@ -120,6 +127,12 @@ pub struct AdiCodeApp {
     note_text: String,
     note_dirty: bool,
     note_last_edit: Option<Instant>,
+
+    // Gemini AI solution assistant
+    ai_solution: Option<AiSolution>,
+    ai_loading: bool,
+    ai_error: Option<String>,
+    ai_in_flight_key: Option<(String, String)>,
 
     // Diagram image cache
     image_textures: HashMap<String, TextureHandle>,
@@ -219,6 +232,10 @@ impl AdiCodeApp {
             note_text: String::new(),
             note_dirty: false,
             note_last_edit: None,
+            ai_solution: None,
+            ai_loading: false,
+            ai_error: None,
+            ai_in_flight_key: None,
             image_textures: HashMap::new(),
             image_loading: HashSet::new(),
             image_errors: HashMap::new(),
@@ -413,6 +430,10 @@ impl AdiCodeApp {
         self.judge_result = None;
         self.judge_error = None;
         self.submissions.clear();
+        self.ai_solution = None;
+        self.ai_error = None;
+        self.ai_loading = false;
+        self.ai_in_flight_key = None;
 
         if let Some(cached) = cache::load_detail_cache(&slug) {
             self.apply_problem_detail(cached);
@@ -481,6 +502,78 @@ impl AdiCodeApp {
 
         self.active_detail = Some(detail);
         self.load_editor_code();
+        self.load_or_request_ai_solution(false);
+    }
+
+    fn load_or_request_ai_solution(&mut self, force: bool) {
+        let Some(detail) = self.active_detail.clone() else {
+            return;
+        };
+        let lang = self.selected_lang_slug.clone();
+        let slug = detail.title_slug.clone();
+
+        if !force {
+            if let Some(cached) = ai::load_cached_solution(&slug, &lang) {
+                self.ai_solution = Some(cached);
+                self.ai_error = None;
+                self.ai_loading = false;
+                self.ai_in_flight_key = None;
+                return;
+            }
+            self.ai_solution = None;
+            self.ai_error = None;
+            if !self.config.auto_generate_ai || !ai::has_api_key(&self.config) {
+                self.ai_loading = false;
+                self.ai_in_flight_key = None;
+                return;
+            }
+        } else if !ai::has_api_key(&self.config) {
+            self.ai_loading = false;
+            self.ai_error = Some(
+                "No Gemini API key configured. Open Account / AI Settings to add one.".to_string(),
+            );
+            return;
+        }
+
+        let key = (slug.clone(), lang.clone());
+        if self.ai_loading && self.ai_in_flight_key.as_ref() == Some(&key) {
+            return;
+        }
+
+        let starter_code = detail
+            .code_snippets
+            .iter()
+            .find(|s| s.lang_slug == lang)
+            .map(|s| s.code.clone())
+            .unwrap_or_else(|| self.code.clone());
+
+        self.ai_loading = true;
+        self.ai_error = None;
+        self.ai_in_flight_key = Some(key);
+        let cfg = self.config.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let result = ai::generate_solution(&cfg, &detail, &lang, &starter_code);
+            let _ = tx.send(WorkerMsg::AiSolutionLoaded {
+                slug,
+                lang_slug: lang,
+                result,
+            });
+        });
+    }
+
+    fn insert_ai_solution_into_editor(&mut self) {
+        let Some(sol) = self.ai_solution.as_ref() else {
+            return;
+        };
+        if sol.code.trim().is_empty() {
+            return;
+        }
+        self.code = sol.code.clone();
+        self.dirty_draft = true;
+        self.last_edit_at = Some(Instant::now());
+        self.draft_status = "From AI".to_string();
+        self.set_banner("Inserted AI solution into editor", false);
     }
 
     fn load_editor_code(&mut self) {
@@ -831,6 +924,30 @@ impl AdiCodeApp {
                         self.daily = Some(d);
                     }
                 }
+                WorkerMsg::AiSolutionLoaded {
+                    slug,
+                    lang_slug,
+                    result,
+                } => {
+                    if self.ai_in_flight_key.as_ref() == Some(&(slug.clone(), lang_slug.clone())) {
+                        self.ai_in_flight_key = None;
+                        self.ai_loading = false;
+                    }
+                    if self.selected_slug.as_deref() == Some(slug.as_str())
+                        && self.selected_lang_slug == lang_slug
+                    {
+                        self.ai_loading = false;
+                        match result {
+                            Ok(sol) => {
+                                self.ai_solution = Some(sol);
+                                self.ai_error = None;
+                            }
+                            Err(err) => {
+                                self.ai_error = Some(err);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1144,6 +1261,7 @@ impl AdiCodeApp {
                         || self.judging
                         || self.checking_auth
                         || self.term_running
+                        || self.ai_loading
                         || !self.image_loading.is_empty()
                     {
                         ui.spinner();
@@ -1576,6 +1694,20 @@ impl AdiCodeApp {
                 {
                     self.center_tab = CenterTab::Hints;
                 }
+                let ai_label = if self.ai_loading {
+                    "✨ AI ..."
+                } else if self.ai_solution.is_some() {
+                    "✨ Answer"
+                } else {
+                    "✨ AI"
+                };
+                if ui
+                    .selectable_label(self.center_tab == CenterTab::AiAnswer, ai_label)
+                    .on_hover_text("Gemini AI approach, steps, and complete solution")
+                    .clicked()
+                {
+                    self.center_tab = CenterTab::AiAnswer;
+                }
                 if ui
                     .selectable_label(self.center_tab == CenterTab::Notes, "Notes")
                     .clicked()
@@ -1700,6 +1832,9 @@ impl AdiCodeApp {
                                 });
                             }
                         }
+                    }
+                    CenterTab::AiAnswer => {
+                        self.render_ai_answer_tab(ui, stmt_size, t);
                     }
                     CenterTab::Notes => {
                         ui.label(
@@ -1938,6 +2073,7 @@ impl AdiCodeApp {
                                                 self.flush_draft();
                                                 self.selected_lang_slug = s.lang_slug.clone();
                                                 self.load_editor_code();
+                                                self.load_or_request_ai_solution(false);
                                             }
                                         }
                                     });
@@ -2808,11 +2944,11 @@ impl AdiCodeApp {
 
         let mut open = self.show_auth_modal;
         let mut close_requested = false;
-        egui::Window::new("Connect ADI Code to LeetCode")
+        egui::Window::new("Account & Gemini AI Settings")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(500.0)
+            .default_width(520.0)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(
@@ -2862,7 +2998,62 @@ impl AdiCodeApp {
                         .password(!self.show_secrets),
                 );
 
-                ui.checkbox(&mut self.show_secrets, "Show cookie values");
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                let key_source = ai::api_key_source(&self.config);
+                let key_status = match key_source {
+                    "config" => ("Configured locally", t.green),
+                    "env" => ("Using GEMINI_API_KEY env var", t.green),
+                    _ => ("Not configured", t.amber),
+                };
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("✨ Gemini AI Solutions")
+                            .strong()
+                            .size(13.0)
+                            .color(t.accent),
+                    );
+                    ui.label(
+                        RichText::new(format!("• {}", key_status.0))
+                            .size(11.5)
+                            .color(key_status.1),
+                    );
+                });
+                ui.add_space(4.0);
+
+                ui.label(RichText::new("Gemini API Key (stored locally only)").size(12.0));
+                ui.add_sized(
+                    [ui.available_width(), 24.0],
+                    egui::TextEdit::singleline(&mut self.config.gemini_api_key)
+                        .password(!self.show_secrets)
+                        .hint_text("Leave empty to use GEMINI_API_KEY env var"),
+                );
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Model:").size(12.0));
+                    egui::ComboBox::from_id_salt("gemini_model_combo")
+                        .selected_text(&self.config.gemini_model)
+                        .show_ui(ui, |ui| {
+                            for m in ai::MODEL_PRESETS {
+                                ui.selectable_value(
+                                    &mut self.config.gemini_model,
+                                    (*m).to_string(),
+                                    *m,
+                                );
+                            }
+                        });
+                });
+
+                ui.checkbox(
+                    &mut self.config.auto_generate_ai,
+                    "Auto-generate AI answer when opening every question",
+                );
+
+                ui.add_space(4.0);
+                ui.checkbox(&mut self.show_secrets, "Show secrets (cookies & API key)");
 
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -2909,8 +3100,18 @@ impl AdiCodeApp {
                         self.config.leetcode_session =
                             self.config.leetcode_session.trim().to_string();
                         self.config.csrf_token = self.config.csrf_token.trim().to_string();
+                        self.config.gemini_api_key =
+                            self.config.gemini_api_key.trim().to_string();
                         let _ = config::save_config(&self.config);
-                        self.trigger_verify_auth();
+                        if self.config.has_auth() {
+                            self.trigger_verify_auth();
+                        } else {
+                            self.set_banner("Saved AI settings", false);
+                            close_requested = true;
+                        }
+                        if self.ai_solution.is_none() {
+                            self.load_or_request_ai_solution(false);
+                        }
                     }
 
                     if ui.button("Cancel").clicked() {
@@ -3053,6 +3254,9 @@ impl AdiCodeApp {
 
                 let q = self.palette_query.trim().to_ascii_lowercase();
                 let mut cmds: Vec<(String, String, &'static str)> = vec![
+                    ("ai".into(), "AI: Open Answer Tab".into(), ""),
+                    ("ai_gen".into(), "AI: Generate / Regenerate Answer".into(), ""),
+                    ("ai_insert".into(), "AI: Insert Answer into Editor".into(), ""),
                     ("run".into(), "LeetCode: Run Testcases".into(), "Ctrl+Enter"),
                     ("submit".into(), "LeetCode: Submit Solution".into(), "Ctrl+Shift+Enter"),
                     ("local".into(), "Python: Run Editor Locally".into(), "F5"),
@@ -3109,6 +3313,16 @@ impl AdiCodeApp {
 
         if let Some(act) = action {
             match act.as_str() {
+                "ai" => {
+                    self.config.show_problem = true;
+                    self.center_tab = CenterTab::AiAnswer;
+                }
+                "ai_gen" => {
+                    self.config.show_problem = true;
+                    self.center_tab = CenterTab::AiAnswer;
+                    self.load_or_request_ai_solution(true);
+                }
+                "ai_insert" => self.insert_ai_solution_into_editor(),
                 "run" => self.trigger_run(),
                 "submit" => self.trigger_submit(),
                 "local" => {
@@ -3163,6 +3377,293 @@ impl AdiCodeApp {
 
         if close {
             self.show_palette = false;
+        }
+    }
+
+    fn render_ai_answer_tab(&mut self, ui: &mut egui::Ui, stmt_size: f32, t: &Theme) {
+        let mut request_generate = false;
+        let mut request_insert = false;
+        let mut copy_code: Option<String> = None;
+
+        ui.horizontal_wrapped(|ui| {
+            let gen_label = if self.ai_solution.is_some() {
+                "↻ Regenerate"
+            } else {
+                "✨ Generate Answer"
+            };
+            if ui
+                .add_enabled(
+                    !self.ai_loading && self.active_detail.is_some(),
+                    egui::Button::new(RichText::new(gen_label).size(11.5).color(Color32::WHITE))
+                        .fill(t.accent),
+                )
+                .clicked()
+            {
+                request_generate = true;
+            }
+
+            if let Some(sol) = self.ai_solution.as_ref() {
+                if ui
+                    .small_button("Copy Code")
+                    .on_hover_text("Copy solution code to clipboard")
+                    .clicked()
+                {
+                    copy_code = Some(sol.code.clone());
+                }
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("Insert → Editor")
+                                .size(11.5)
+                                .color(Color32::WHITE),
+                        )
+                        .fill(t.green),
+                    )
+                    .on_hover_text("Replace editor contents with this solution")
+                    .clicked()
+                {
+                    request_insert = true;
+                }
+            }
+
+            if ui
+                .checkbox(&mut self.config.auto_generate_ai, "Auto")
+                .on_hover_text("Automatically generate an answer when opening any problem")
+                .changed()
+            {
+                let _ = config::save_config(&self.config);
+            }
+        });
+
+        ui.add_space(6.0);
+
+        if !ai::has_api_key(&self.config) {
+            egui::Frame::new()
+                .fill(t.bg_elevated)
+                .stroke(Stroke::new(1.0_f32, t.border))
+                .corner_radius(7.0)
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Gemini API Key Not Configured")
+                            .strong()
+                            .size(stmt_size)
+                            .color(t.amber),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Add your Gemini API key in Account & Gemini AI Settings (or export GEMINI_API_KEY) to auto-generate solutions for every problem.",
+                        )
+                        .size(stmt_size - 1.0)
+                        .color(t.text_muted),
+                    );
+                    ui.add_space(8.0);
+                    if ui.button("Open AI Settings").clicked() {
+                        self.show_auth_modal = true;
+                    }
+                });
+            return;
+        }
+
+        if self.ai_loading {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    RichText::new(format!(
+                        "Generating {} solution with {}...",
+                        self.selected_lang_slug, self.config.gemini_model
+                    ))
+                    .size(stmt_size - 0.5)
+                    .color(t.accent),
+                );
+            });
+            return;
+        }
+
+        if let Some(err) = self.ai_error.clone() {
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(t.red.r(), t.red.g(), t.red.b(), 26))
+                .stroke(Stroke::new(1.0_f32, t.red))
+                .corner_radius(7.0)
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("AI Generation Error").strong().color(t.red));
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(err)
+                                .size(stmt_size - 1.0)
+                                .color(t.text_primary),
+                        )
+                        .wrap()
+                        .selectable(true),
+                    );
+                    ui.add_space(6.0);
+                    if ui.small_button("Retry").clicked() {
+                        request_generate = true;
+                    }
+                });
+        }
+
+        if let Some(sol) = self.ai_solution.clone() {
+            ui.horizontal_wrapped(|ui| {
+                egui::Frame::new()
+                    .fill(t.bg_elevated)
+                    .corner_radius(6.0)
+                    .inner_margin(Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("Time: {}", sol.time_complexity))
+                                .size(11.5)
+                                .strong()
+                                .color(t.green),
+                        );
+                    });
+                egui::Frame::new()
+                    .fill(t.bg_elevated)
+                    .corner_radius(6.0)
+                    .inner_margin(Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("Space: {}", sol.space_complexity))
+                                .size(11.5)
+                                .strong()
+                                .color(t.accent_secondary),
+                        );
+                    });
+                ui.label(
+                    RichText::new(format!("{} • cached locally", sol.model))
+                        .size(11.0)
+                        .color(t.text_muted),
+                );
+            });
+
+            if !sol.approach.is_empty() {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("Approach")
+                        .strong()
+                        .size(stmt_size)
+                        .color(t.accent),
+                );
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&sol.approach)
+                            .size(stmt_size - 0.5)
+                            .color(t.text_primary),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+            }
+
+            if !sol.key_steps.is_empty() {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("Steps to Write")
+                        .strong()
+                        .size(stmt_size)
+                        .color(t.accent),
+                );
+                ui.add_space(3.0);
+                for (idx, step) in sol.key_steps.iter().enumerate() {
+                    ui.horizontal_top(|ui| {
+                        ui.label(
+                            RichText::new(format!("{}.", idx + 1))
+                                .size(stmt_size - 0.5)
+                                .strong()
+                                .color(t.amber),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(step)
+                                    .size(stmt_size - 0.5)
+                                    .color(t.text_primary),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        );
+                    });
+                    ui.add_space(2.0);
+                }
+            }
+
+            if !sol.edge_cases.is_empty() {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("Edge Cases")
+                        .strong()
+                        .size(stmt_size)
+                        .color(t.amber),
+                );
+                ui.add_space(3.0);
+                for ec in &sol.edge_cases {
+                    ui.horizontal_top(|ui| {
+                        ui.label(RichText::new("•").size(stmt_size - 0.5).color(t.amber));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(ec)
+                                    .size(stmt_size - 0.5)
+                                    .color(t.text_primary),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        );
+                    });
+                }
+            }
+
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new(format!("Solution ({})", sol.lang_slug))
+                    .strong()
+                    .size(stmt_size)
+                    .color(t.green),
+            );
+            ui.add_space(4.0);
+            let job = syntax::highlight_code(
+                &sol.code,
+                &sol.lang_slug,
+                (stmt_size - 0.5).max(10.5),
+                t,
+            );
+            egui::Frame::new()
+                .fill(t.bg_code_block)
+                .stroke(Stroke::new(1.0_f32, t.border))
+                .corner_radius(7.0)
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    egui::ScrollArea::horizontal()
+                        .id_salt("ai_code_hscroll")
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(job).selectable(true));
+                        });
+                });
+            ui.add_space(14.0);
+        } else if self.ai_error.is_none() {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(
+                    "No cached AI answer yet for this problem & language. Click '✨ Generate Answer' above or enable Auto.",
+                )
+                .size(stmt_size - 0.5)
+                .color(t.text_muted),
+            );
+        }
+
+        if let Some(code) = copy_code {
+            ui.ctx().copy_text(code);
+            self.set_banner("Copied AI solution", false);
+        }
+        if request_insert {
+            self.insert_ai_solution_into_editor();
+        }
+        if request_generate {
+            self.load_or_request_ai_solution(true);
         }
     }
 
@@ -3259,6 +3760,7 @@ impl eframe::App for AdiCodeApp {
             || self.judging
             || self.checking_auth
             || self.term_running
+            || self.ai_loading
             || !self.image_loading.is_empty()
         {
             ctx.request_repaint_after(Duration::from_millis(120));

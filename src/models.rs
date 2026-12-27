@@ -177,6 +177,12 @@ pub struct AppConfig {
     pub bookmarks: Vec<String>,
     #[serde(default = "default_scratchpad")]
     pub scratchpad_code: String,
+    #[serde(default)]
+    pub gemini_api_key: String,
+    #[serde(default = "default_gemini_model")]
+    pub gemini_model: String,
+    #[serde(default = "default_true")]
+    pub auto_generate_ai: bool,
 }
 
 fn default_statement_font_size() -> f32 {
@@ -209,6 +215,9 @@ fn default_theme_id() -> String {
 fn default_opacity() -> f32 {
     0.94
 }
+fn default_gemini_model() -> String {
+    "gemini-2.5-flash".to_string()
+}
 fn default_scratchpad() -> String {
     "# Quick Python 3 Practice Scratchpad\n# Press 'Run Scratchpad' to execute locally!\n\nnums = [2, 7, 11, 15]\nprint(\"Squares:\", [x * x for x in nums])\n".to_string()
 }
@@ -236,6 +245,9 @@ impl Default for AppConfig {
             opacity: default_opacity(),
             bookmarks: Vec::new(),
             scratchpad_code: default_scratchpad(),
+            gemini_api_key: String::new(),
+            gemini_model: default_gemini_model(),
+            auto_generate_ai: true,
         }
     }
 }
