@@ -377,4 +377,15 @@ pub fn apply_theme(ctx: &egui::Context, base: &Theme, opacity: f32) {
     visuals.window_corner_radius = egui::CornerRadius::same(10);
     visuals.window_stroke = Stroke::new(1.0_f32, t.border);
     ctx.set_visuals(visuals);
+
+    // Sleek slim scrollbars and balanced control padding
+    ctx.style_mut(|style| {
+        style.spacing.button_padding = egui::vec2(9.0, 4.0);
+        style.spacing.item_spacing = egui::vec2(7.0, 5.0);
+        style.spacing.scroll.floating = true;
+        style.spacing.scroll.bar_width = 7.0;
+        style.spacing.scroll.floating_width = 5.0;
+        style.spacing.scroll.handle_min_length = 28.0;
+        style.spacing.scroll.bar_inner_margin = 2.0;
+    });
 }
