@@ -27,6 +27,8 @@ Solving LeetCode in a browser tab eats hundreds of megabytes of RAM and stutters
 | **Problem Bank** | Network-heavy pagination | Varies | **Instant local cache (3,500+)** |
 | **Diagrams** | Browser-cached | Webview | **Native async image cache + zoom** |
 | **Integrated Terminal** | No | Heavy | **Built-in shell + Python scratchpad** |
+| **AI Mentor & Logs** | Paid add-ons / none | None | **Gemini AI answers, code review & `.md`/`.csv`/`.json` logs** |
+| **Editor Readability** | Basic highlighting | Varies | **Per-variable colors, rainbow brackets, indent guides & `1.48×` spacing** |
 | **Themes & Transparency** | Basic Dark/Light | Plugins | **8 themes + live opacity slider** |
 
 ---
@@ -159,9 +161,10 @@ Switch live from **`🎨 Theme`** in the top bar or via the Command Palette (`Ct
 ```mermaid
 flowchart LR
     UI["app.rs (egui/eframe UI)"] --> API["api.rs (LeetCode GraphQL & REST)"]
-    UI --> AI["ai.rs (Gemini AI solutions & cache)"]
+    UI --> AI["ai.rs (Gemini AI answers & code review)"]
+    UI --> Log["log.rs (Practice log & .md/.csv/.json export)"]
     UI --> Editor["editor.rs (Auto-indent, pairs, shortcuts)"]
-    UI --> Syntax["syntax.rs (Live highlighter)"]
+    UI --> Syntax["syntax.rs (Semantic variable colors & brackets)"]
     UI --> HTML["html.rs (Rich blocks + Unicode math)"]
     UI --> Img["images.rs (Async diagram cache)"]
     UI --> Term["terminal.rs (Local Python & shell)"]
@@ -175,10 +178,10 @@ src/
 ├── main.rs       # eframe/glow entrypoint, transparency, app_id
 ├── app.rs        # Layout, panels, status bar, command palette, per-pane zoom
 ├── api.rs        # LeetCode GraphQL/REST client (auth, bank, detail, run, submit)
-├── ai.rs         # Google Gemini AI solution generator & local cache
+├── ai.rs         # Google Gemini AI solutions, code review & topic coach
 ├── log.rs        # Persistent practice log & Markdown/CSV/JSON export
 ├── editor.rs     # VS Code-style auto-indent, Tab/Shift+Tab, pairs, comments
-├── syntax.rs     # Lightweight live syntax highlighter
+├── syntax.rs     # Semantic variable colors, rainbow brackets, f-strings & spacing
 ├── html.rs       # Rich HTML parser (inline code, examples, math, diagrams)
 ├── images.rs     # Background diagram downloader & disk cache
 ├── terminal.rs   # Timeout-guarded local Python 3 & bash runner
@@ -196,6 +199,10 @@ src/
 
 - [x] **Daily Challenge one-click button** in the top bar
 - [x] **Algorithm template snippets library** (Binary Search, BFS/DFS, Sliding Window, Union-Find, Dijkstra, Trie, DP)
+- [x] **Gemini AI Answer tab** (auto-generated solutions, complexity, steps, edge cases & local cache)
+- [x] **AI Code Check & Topic Coach** (pinpoint mistakes, explain why, teach the topic & apply fixes)
+- [x] **Exportable Practice Log** (auto-logs Runs, Submits & AI Checks to `.md` / `.csv` / `.json`)
+- [x] **Interactive Coding Arena** (per-variable colors, rainbow brackets, occurrence highlight, indent guides & `1.48×` spacing)
 - [x] **GitHub Actions CI** with `cargo check`, `cargo test`, and release builds
 - [ ] **Vim keybinding mode** (Normal / Insert / Visual motions)
 - [ ] **Local test runner with expected outputs** (offline mode for travel coding)
