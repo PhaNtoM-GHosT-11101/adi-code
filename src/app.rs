@@ -1544,9 +1544,9 @@ impl AdiCodeApp {
                                 p.solved_medium,
                                 p.solved_hard,
                             ) {
-                                ui.label(RichText::new(format!("H:{h}")).size(11.5).color(t.red));
-                                ui.label(RichText::new(format!("M:{m}")).size(11.5).color(t.amber));
-                                ui.label(RichText::new(format!("E:{e}")).size(11.5).color(t.green));
+                                stat_pill(ui, &format!("H:{h}"), t.red, 11.0);
+                                stat_pill(ui, &format!("M:{m}"), t.amber, 11.0);
+                                stat_pill(ui, &format!("E:{e}"), t.green, 11.0);
                                 ui.label(
                                     RichText::new(format!("{} • {tot}", p.username))
                                         .size(12.0)
@@ -1731,12 +1731,20 @@ impl AdiCodeApp {
                                     self.selected_slug.as_deref() == Some(&p.title_slug);
                                 let starred = self.is_bookmarked(&p.title_slug);
 
+                                let row_bg_slot = ui.painter().add(egui::Shape::Noop);
                                 let bg = if is_selected {
                                     Color32::from_rgba_unmultiplied(
                                         t.accent.r(),
                                         t.accent.g(),
                                         t.accent.b(),
-                                        45,
+                                        if t.is_dark { 42 } else { 32 },
+                                    )
+                                } else if i % 2 == 1 {
+                                    Color32::from_rgba_unmultiplied(
+                                        t.bg_elevated.r(),
+                                        t.bg_elevated.g(),
+                                        t.bg_elevated.b(),
+                                        if t.is_dark { 65 } else { 90 },
                                     )
                                 } else {
                                     Color32::TRANSPARENT
@@ -1744,8 +1752,8 @@ impl AdiCodeApp {
 
                                 let frame = egui::Frame::new()
                                     .fill(bg)
-                                    .inner_margin(Margin::symmetric(6, 3))
-                                    .corner_radius(5.0);
+                                    .inner_margin(Margin::symmetric(8, 3))
+                                    .corner_radius(6.0);
 
                                 let row_resp = frame
                                     .show(ui, |ui| {
@@ -1795,11 +1803,11 @@ impl AdiCodeApp {
                                                         Difficulty::Medium => ("M", t.amber),
                                                         Difficulty::Hard => ("H", t.red),
                                                     };
-                                                    ui.label(
-                                                        RichText::new(d_label)
-                                                            .size((bank_fs - 1.5).max(9.0))
-                                                            .strong()
-                                                            .color(d_col),
+                                                    stat_pill(
+                                                        ui,
+                                                        d_label,
+                                                        d_col,
+                                                        (bank_fs - 2.0).max(9.0),
                                                     );
                                                 },
                                             );
@@ -1812,6 +1820,34 @@ impl AdiCodeApp {
                                     ui.id().with(("prob_row", &p.title_slug)),
                                     egui::Sense::click(),
                                 );
+                                if is_selected {
+                                    let r = row_resp.rect;
+                                    ui.painter().set(
+                                        row_bg_slot,
+                                        egui::Shape::rect_filled(
+                                            Rect::from_min_size(
+                                                egui::pos2(r.left() + 1.0, r.top() + 3.0),
+                                                Vec2::new(3.0, (r.height() - 6.0).max(8.0)),
+                                            ),
+                                            2.0,
+                                            t.accent,
+                                        ),
+                                    );
+                                } else if click_resp.hovered() {
+                                    ui.painter().set(
+                                        row_bg_slot,
+                                        egui::Shape::rect_filled(
+                                            row_resp.rect,
+                                            CornerRadius::same(6),
+                                            Color32::from_rgba_unmultiplied(
+                                                t.accent.r(),
+                                                t.accent.g(),
+                                                t.accent.b(),
+                                                if t.is_dark { 22 } else { 18 },
+                                            ),
+                                        ),
+                                    );
+                                }
                                 if click_resp.hovered() {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
@@ -1827,25 +1863,53 @@ impl AdiCodeApp {
                 self.select_problem(slug);
             }
 
-            // Solved progress bar footer
-            let solved_count = self
-                .problems
-                .iter()
-                .filter(|p| p.status == ProblemStatus::Solved)
-                .count();
+            // Multi-segment difficulty breakdown bar + solved progress footer
+            let (mut easy_ok, mut med_ok, mut hard_ok) = (0usize, 0usize, 0usize);
+            for p in &self.problems {
+                if p.status == ProblemStatus::Solved {
+                    match p.difficulty {
+                        Difficulty::Easy => easy_ok += 1,
+                        Difficulty::Medium => med_ok += 1,
+                        Difficulty::Hard => hard_ok += 1,
+                    }
+                }
+            }
+            let solved_count = easy_ok + med_ok + hard_ok;
             let total_count = self.problems.len().max(1);
-            let frac = solved_count as f32 / total_count as f32;
-            ui.add_space(4.0);
-            ui.add(
-                egui::ProgressBar::new(frac)
-                    .fill(t.green)
-                    .desired_height(14.0)
-                    .text(
-                        RichText::new(format!("{solved_count} / {} solved", self.problems.len()))
-                            .size(10.5)
-                            .color(Color32::WHITE),
-                    ),
+            ui.add_space(5.0);
+            let (bar_rect, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), 6.0),
+                egui::Sense::hover(),
             );
+            ui.painter()
+                .rect_filled(bar_rect, CornerRadius::same(3), t.bg_elevated);
+            let mut x_cur = bar_rect.left();
+            for (cnt, col) in [(easy_ok, t.green), (med_ok, t.amber), (hard_ok, t.red)] {
+                if cnt == 0 {
+                    continue;
+                }
+                let seg_w = (cnt as f32 / total_count as f32) * bar_rect.width();
+                ui.painter().rect_filled(
+                    Rect::from_min_size(egui::pos2(x_cur, bar_rect.top()), Vec2::new(seg_w.max(2.0), bar_rect.height())),
+                    CornerRadius::same(3),
+                    col,
+                );
+                x_cur += seg_w;
+            }
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{solved_count} / {} solved", self.problems.len()))
+                        .size(10.5)
+                        .strong()
+                        .color(t.text_primary),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(format!("H:{hard_ok}")).size(10.0).color(t.red));
+                    ui.label(RichText::new(format!("M:{med_ok}")).size(10.0).color(t.amber));
+                    ui.label(RichText::new(format!("E:{easy_ok}")).size(10.0).color(t.green));
+                });
+            });
         });
 
         self.rect_bank = resp.response.rect;
@@ -4969,6 +5033,30 @@ fn build_example_block_job(text: &str, font_size: f32, t: &Theme) -> LayoutJob {
         }
     }
     job
+}
+
+fn stat_pill(ui: &mut egui::Ui, label: &str, color: Color32, font_size: f32) {
+    egui::Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(
+            color.r(),
+            color.g(),
+            color.b(),
+            34,
+        ))
+        .stroke(Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 110),
+        ))
+        .corner_radius(6.0)
+        .inner_margin(Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(label)
+                    .size(font_size)
+                    .strong()
+                    .color(color),
+            );
+        });
 }
 
 fn format_judge_error_detail(jr: &JudgeResult) -> String {
