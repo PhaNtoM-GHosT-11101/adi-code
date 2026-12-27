@@ -57,7 +57,7 @@ Solving LeetCode in a browser tab eats hundreds of megabytes of RAM and stutters
 - **✨ Gemini AI Solutions (On-Demand)**: dedicated **Answer** tab that generates an approach, complexity badges, step-by-step guide, edge cases, and syntax-highlighted solution code **only when you click `✨ Generate Answer`** (never wastes API quota automatically) — cached locally with one-click **Copy Code** and **Insert → Editor**
 - **🔍 AI Code Check & Topic Coach**: click **Check** (or **Explain Error with AI** after a failing Run/Submit) to analyze your written code, pinpoint exact mistakes, explain why they happen, teach the underlying DSA topic/pattern, and apply a suggested fix
 - **📝 Exportable Practice Log**: automatically records every Run, Submit, and AI Check (question #, code written, errors, explanations, topic notes, runtime/memory) and exports cleanly to **Markdown (`.md`)**, **CSV (`.csv`)**, or **JSON (`.json`)** right to `~/Downloads`
-- **Solved Progress Bar** and built-in **Interview Stopwatch Timer**
+- **Solved breakdown & visual polish** — 3-segment stacked **Easy/Medium/Hard** progress bar, rounded `E`/`M`/`H` stat & difficulty pills, hover row highlights with a crisp left accent bar, sleek slim floating scrollbars, and built-in **Interview Stopwatch Timer**
 
 ### Integrated Terminal & Python Practice
 - **`Terminal` tab (`Ctrl+\``)**: run bash commands or `python3 -c "..."` right inside ADI Code with command history (`↑`/`↓`), colored stdout/stderr, elapsed ms, and timeout protection (10s)
