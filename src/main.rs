@@ -8,6 +8,7 @@ mod config;
 mod editor;
 mod html;
 mod images;
+mod log;
 mod models;
 mod snippets;
 mod syntax;

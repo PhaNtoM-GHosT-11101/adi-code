@@ -25,6 +25,25 @@ pub struct AiSolution {
     pub code: String,
 }
 
+/// Structured AI review of a user's written code, including mistakes and topic deep-dive.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodeReview {
+    pub slug: String,
+    pub lang_slug: String,
+    pub model: String,
+    pub is_correct: bool,
+    pub verdict: String,
+    pub summary: String,
+    #[serde(default)]
+    pub mistakes: Vec<String>,
+    pub explanation: String,
+    pub topic_understanding: String,
+    pub time_complexity: String,
+    pub space_complexity: String,
+    #[serde(default)]
+    pub suggested_fix: String,
+}
+
 /// Available Gemini model presets offered in the Settings UI.
 pub const MODEL_PRESETS: &[&str] = &[
     "gemini-2.5-flash",
@@ -97,15 +116,13 @@ pub fn generate_solution(
     lang_slug: &str,
     starter_code: &str,
 ) -> Result<AiSolution, String> {
-    let api_key = resolve_api_key(cfg).ok_or_else(|| {
-        "No Gemini API key configured. Open Account / AI Settings or set GEMINI_API_KEY.".to_string()
-    })?;
-
-    let model = if cfg.gemini_model.trim().is_empty() {
-        "gemini-2.5-flash"
-    } else {
-        cfg.gemini_model.trim()
-    };
+    let api_key_check = resolve_api_key(cfg);
+    if api_key_check.is_none() {
+        return Err(
+            "No Gemini API key configured. Open Account / AI Settings or set GEMINI_API_KEY."
+                .to_string(),
+        );
+    }
 
     let lang_label = detail
         .code_snippets
@@ -157,6 +174,98 @@ pub fn generate_solution(
         }
     });
 
+    let raw_output = call_gemini_json(cfg, &body)?;
+    let model = effective_model(cfg);
+    let parsed = parse_solution_payload(&raw_output, &detail.title_slug, lang_slug, model)?;
+    let _ = save_cached_solution(&parsed);
+    Ok(parsed)
+}
+
+/// Calls Gemini to inspect the user's code, explain mistakes, and teach the underlying topic.
+pub fn review_code(
+    cfg: &AppConfig,
+    detail: &ProblemDetail,
+    lang_slug: &str,
+    user_code: &str,
+    judge_error_context: Option<&str>,
+) -> Result<CodeReview, String> {
+    if user_code.trim().is_empty() {
+        return Err("Write some code in the editor first before running AI Check.".to_string());
+    }
+
+    let model = effective_model(cfg);
+    let lang_label = detail
+        .code_snippets
+        .iter()
+        .find(|s| s.lang_slug == lang_slug)
+        .map(|s| s.lang.as_str())
+        .unwrap_or(lang_slug);
+
+    let prompt = build_review_prompt(detail, lang_label, user_code, judge_error_context);
+
+    let body = json!({
+        "systemInstruction": {
+            "parts": [{
+                "text": "You are an expert DSA mentor and code reviewer. Carefully inspect the student's code for correctness, edge cases, syntax errors, and time/space complexity. Respond ONLY with valid JSON matching the requested schema. Do not wrap the JSON in markdown fences. Be specific about exact lines/variables where they went wrong, and teach the underlying concept clearly so they genuinely master the topic."
+            }]
+        },
+        "contents": [{
+            "role": "user",
+            "parts": [{ "text": prompt }]
+        }],
+        "generationConfig": {
+            "temperature": 0.2,
+            "responseMimeType": "application/json",
+            "responseSchema": {
+                "type": "OBJECT",
+                "properties": {
+                    "is_correct": { "type": "BOOLEAN" },
+                    "verdict": { "type": "STRING" },
+                    "summary": { "type": "STRING" },
+                    "mistakes": {
+                        "type": "ARRAY",
+                        "items": { "type": "STRING" }
+                    },
+                    "explanation": { "type": "STRING" },
+                    "topic_understanding": { "type": "STRING" },
+                    "time_complexity": { "type": "STRING" },
+                    "space_complexity": { "type": "STRING" },
+                    "suggested_fix": { "type": "STRING" }
+                },
+                "required": [
+                    "is_correct",
+                    "verdict",
+                    "summary",
+                    "mistakes",
+                    "explanation",
+                    "topic_understanding",
+                    "time_complexity",
+                    "space_complexity",
+                    "suggested_fix"
+                ]
+            }
+        }
+    });
+
+    let raw_output = call_gemini_json(cfg, &body)?;
+    parse_review_payload(&raw_output, &detail.title_slug, lang_slug, model)
+}
+
+fn effective_model(cfg: &AppConfig) -> &str {
+    let m = cfg.gemini_model.trim();
+    if m.is_empty() {
+        "gemini-2.5-flash"
+    } else {
+        m
+    }
+}
+
+fn call_gemini_json(cfg: &AppConfig, body: &Value) -> Result<String, String> {
+    let api_key = resolve_api_key(cfg).ok_or_else(|| {
+        "No Gemini API key configured. Open Account / AI Settings or set GEMINI_API_KEY.".to_string()
+    })?;
+    let model = effective_model(cfg);
+
     let client = Client::builder()
         .timeout(Duration::from_secs(60))
         .gzip(true)
@@ -175,7 +284,7 @@ pub fn generate_solution(
             .post(&url)
             .header("x-goog-api-key", &api_key)
             .header("content-type", "application/json")
-            .json(&body)
+            .json(body)
             .send()
         {
             Ok(r) => r,
@@ -211,16 +320,10 @@ pub fn generate_solution(
     }
 
     let text = response_text.ok_or(last_err)?;
-
     let val: Value = serde_json::from_str(&text)
         .map_err(|e| format!("Invalid JSON from Gemini ({e})"))?;
 
-    let raw_output = extract_response_text(&val)
-        .ok_or_else(|| "Gemini returned an empty response.".to_string())?;
-
-    let parsed = parse_solution_payload(&raw_output, &detail.title_slug, lang_slug, model)?;
-    let _ = save_cached_solution(&parsed);
-    Ok(parsed)
+    extract_response_text(&val).ok_or_else(|| "Gemini returned an empty response.".to_string())
 }
 
 fn build_prompt(detail: &ProblemDetail, lang_label: &str, starter_code: &str) -> String {
@@ -349,6 +452,126 @@ fn parse_solution_payload(
     })
 }
 
+fn build_review_prompt(
+    detail: &ProblemDetail,
+    lang_label: &str,
+    user_code: &str,
+    judge_error_context: Option<&str>,
+) -> String {
+    let tags = if detail.topic_tags.is_empty() {
+        "None".to_string()
+    } else {
+        detail.topic_tags.join(", ")
+    };
+    let statement = truncate(&detail.content_text, 5000);
+    let judge_block = match judge_error_context {
+        Some(ctx) if !ctx.trim().is_empty() => format!(
+            "\nLatest Judge Result / Error Context:\n{}\n",
+            truncate(ctx.trim(), 2000)
+        ),
+        _ => String::new(),
+    };
+
+    format!(
+        "Review this student's {lang_label} code for the LeetCode problem below.\n\
+         \n\
+         Problem: #{}. {} ({})\n\
+         Topics: {tags}\n\
+         \n\
+         Statement:\n\
+         {statement}\n\
+         {judge_block}\n\
+         Student's Code:\n\
+         ```{lang_label}\n\
+         {}\n\
+         ```\n\
+         \n\
+         Return JSON with:\n\
+         - is_correct: true only if the code is completely correct for all valid inputs and constraints.\n\
+         - verdict: short label like \"Correct (Optimal)\", \"Correct (Can Optimize)\", \"Wrong Answer\", \"Edge Case Missing\", \"Time Limit Risk\", or \"Syntax / Runtime Error\".\n\
+         - summary: 1-2 sentence direct assessment.\n\
+         - mistakes: array of specific mistakes (quote exact lines/expressions and say why each is wrong). Empty array if fully correct.\n\
+         - explanation: clear step-by-step explanation of what went wrong (or why their logic works) and how to fix or improve it.\n\
+         - topic_understanding: teach the underlying algorithm/data structure pattern for this problem clearly (mental model, invariant, when to recognize this pattern, and common pitfalls).\n\
+         - time_complexity: complexity of the student's code (e.g. \"O(n^2)\").\n\
+         - space_complexity: space complexity of the student's code (e.g. \"O(1)\").\n\
+         - suggested_fix: complete corrected {lang_label} code matching the starter signature (or an optimized version if already correct).",
+        detail.frontend_id,
+        detail.title,
+        detail.difficulty.label(),
+        truncate(user_code, 8000),
+    )
+}
+
+#[derive(Deserialize)]
+struct RawReviewPayload {
+    #[serde(default)]
+    is_correct: bool,
+    #[serde(default)]
+    verdict: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    mistakes: Vec<String>,
+    #[serde(default)]
+    explanation: String,
+    #[serde(default)]
+    topic_understanding: String,
+    #[serde(default)]
+    time_complexity: String,
+    #[serde(default)]
+    space_complexity: String,
+    #[serde(default)]
+    suggested_fix: String,
+}
+
+fn parse_review_payload(
+    raw: &str,
+    slug: &str,
+    lang_slug: &str,
+    model: &str,
+) -> Result<CodeReview, String> {
+    let cleaned = strip_code_fences(raw);
+    let payload: RawReviewPayload = serde_json::from_str(cleaned)
+        .map_err(|e| format!("Could not parse AI review JSON ({e}): {}", truncate(cleaned, 200)))?;
+
+    Ok(CodeReview {
+        slug: slug.to_string(),
+        lang_slug: lang_slug.to_string(),
+        model: model.to_string(),
+        is_correct: payload.is_correct,
+        verdict: if payload.verdict.trim().is_empty() {
+            if payload.is_correct {
+                "Correct".to_string()
+            } else {
+                "Needs Fix".to_string()
+            }
+        } else {
+            payload.verdict.trim().to_string()
+        },
+        summary: payload.summary.trim().to_string(),
+        mistakes: payload
+            .mistakes
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        explanation: payload.explanation.trim().to_string(),
+        topic_understanding: payload.topic_understanding.trim().to_string(),
+        time_complexity: if payload.time_complexity.trim().is_empty() {
+            "-".to_string()
+        } else {
+            payload.time_complexity.trim().to_string()
+        },
+        space_complexity: if payload.space_complexity.trim().is_empty() {
+            "-".to_string()
+        } else {
+            payload.space_complexity.trim().to_string()
+        },
+        suggested_fix: payload.suggested_fix.trim_end().to_string(),
+    })
+}
+
 fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
         s.to_string()
@@ -391,5 +614,15 @@ mod tests {
             extract_response_text(&val).as_deref(),
             Some("{\"approach\":\"ok\"}")
         );
+    }
+
+    #[test]
+    fn parses_code_review_json() {
+        let raw = r#"{"is_correct":false,"verdict":"Wrong Answer","summary":"Loop skips last element.","mistakes":["range(len(nums)-1) misses last index"],"explanation":"Change upper bound to len(nums).","topic_understanding":"Always verify loop invariants and bounds.","time_complexity":"O(n)","space_complexity":"O(1)","suggested_fix":"for i in range(len(nums)): pass"}"#;
+        let rev = parse_review_payload(raw, "two-sum", "python3", "gemini-2.5-flash").unwrap();
+        assert!(!rev.is_correct);
+        assert_eq!(rev.verdict, "Wrong Answer");
+        assert_eq!(rev.mistakes.len(), 1);
+        assert!(rev.topic_understanding.contains("invariants"));
     }
 }

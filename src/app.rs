@@ -1,12 +1,13 @@
 //! Main `eframe`/`egui` application state, layout panels, command palette, and event loop.
 
-use crate::ai::{self, AiSolution};
+use crate::ai::{self, AiSolution, CodeReview};
 use crate::api;
 use crate::cache;
 use crate::config;
 use crate::editor;
 use crate::html::{self, DocBlock, RichSpan};
 use crate::images;
+use crate::log::{self, ExportFormat, LogEntry};
 use crate::models::{
     AppConfig, DailyChallenge, Difficulty, JudgeResult, ProblemDetail, ProblemStatus,
     ProblemSummary, SubmissionItem, UserProfile,
@@ -51,6 +52,16 @@ enum WorkerMsg {
         lang_slug: String,
         result: Result<AiSolution, String>,
     },
+    AiReviewLoaded {
+        slug: String,
+        frontend_id: String,
+        title: String,
+        difficulty: String,
+        lang_slug: String,
+        code_snapshot: String,
+        judge_error_snapshot: String,
+        result: Result<CodeReview, String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +86,9 @@ enum CenterTab {
     Description,
     Hints,
     AiAnswer,
+    AiCheck,
     Notes,
+    Log,
     Submissions,
 }
 
@@ -133,6 +146,18 @@ pub struct AdiCodeApp {
     ai_loading: bool,
     ai_error: Option<String>,
     ai_in_flight_key: Option<(String, String)>,
+
+    // Gemini AI code review ("Check My Code")
+    ai_review: Option<CodeReview>,
+    ai_review_loading: bool,
+    ai_review_error: Option<String>,
+
+    // Persistent practice log & export
+    practice_log: Vec<LogEntry>,
+    log_only_current: bool,
+    log_clear_armed: bool,
+    last_export_path: Option<String>,
+    pending_judge_snapshot: Option<(String, String, String, String, String, String)>, // (fid, title, slug, diff, lang, code)
 
     // Diagram image cache
     image_textures: HashMap<String, TextureHandle>,
@@ -199,6 +224,7 @@ impl AdiCodeApp {
 
         let (tx, rx) = channel();
         let cached_problems = cache::load_problems_cache().unwrap_or_default();
+        let practice_log = log::load_log();
         let show_auth_modal = !config.has_auth();
         let selected_lang_slug = config.default_lang.clone();
 
@@ -236,6 +262,14 @@ impl AdiCodeApp {
             ai_loading: false,
             ai_error: None,
             ai_in_flight_key: None,
+            ai_review: None,
+            ai_review_loading: false,
+            ai_review_error: None,
+            practice_log,
+            log_only_current: false,
+            log_clear_armed: false,
+            last_export_path: None,
+            pending_judge_snapshot: None,
             image_textures: HashMap::new(),
             image_loading: HashSet::new(),
             image_errors: HashMap::new(),
@@ -434,6 +468,9 @@ impl AdiCodeApp {
         self.ai_error = None;
         self.ai_loading = false;
         self.ai_in_flight_key = None;
+        self.ai_review = None;
+        self.ai_review_error = None;
+        self.ai_review_loading = false;
 
         if let Some(cached) = cache::load_detail_cache(&slug) {
             self.apply_problem_detail(cached);
@@ -576,6 +613,105 @@ impl AdiCodeApp {
         self.set_banner("Inserted AI solution into editor", false);
     }
 
+    fn trigger_ai_code_check(&mut self) {
+        if self.ai_review_loading {
+            return;
+        }
+        let Some(detail) = self.active_detail.clone() else {
+            return;
+        };
+        self.center_tab = CenterTab::AiCheck;
+        self.config.show_problem = true;
+
+        if !ai::has_api_key(&self.config) {
+            self.ai_review_error = Some(
+                "No Gemini API key configured. Open Account & Gemini AI Settings to add one."
+                    .to_string(),
+            );
+            return;
+        }
+        if self.code.trim().is_empty() {
+            self.ai_review_error =
+                Some("Write some code in the editor first before clicking Check.".to_string());
+            return;
+        }
+
+        let judge_error_snapshot = self
+            .judge_result
+            .as_ref()
+            .filter(|jr| !jr.status_msg.eq_ignore_ascii_case("Accepted"))
+            .map(format_judge_error_detail)
+            .unwrap_or_default();
+
+        let code_snapshot = self.code.clone();
+        let lang_slug = self.selected_lang_slug.clone();
+        let slug = detail.title_slug.clone();
+        let frontend_id = detail.frontend_id.clone();
+        let title = detail.title.clone();
+        let difficulty = detail.difficulty.label().to_string();
+        let cfg = self.config.clone();
+        let tx = self.tx.clone();
+
+        self.ai_review_loading = true;
+        self.ai_review_error = None;
+        let judge_ctx_opt = if judge_error_snapshot.is_empty() {
+            None
+        } else {
+            Some(judge_error_snapshot.clone())
+        };
+
+        thread::spawn(move || {
+            let result = ai::review_code(
+                &cfg,
+                &detail,
+                &lang_slug,
+                &code_snapshot,
+                judge_ctx_opt.as_deref(),
+            );
+            let _ = tx.send(WorkerMsg::AiReviewLoaded {
+                slug,
+                frontend_id,
+                title,
+                difficulty,
+                lang_slug,
+                code_snapshot,
+                judge_error_snapshot,
+                result,
+            });
+        });
+    }
+
+    fn export_practice_log(&mut self, format: ExportFormat) {
+        let filtered: Vec<LogEntry> = if self.log_only_current {
+            if let Some(slug) = self.selected_slug.as_deref() {
+                self.practice_log
+                    .iter()
+                    .filter(|e| e.slug == slug)
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        } else {
+            self.practice_log.clone()
+        };
+
+        let scope = if self.log_only_current {
+            self.selected_slug.as_deref().unwrap_or("current")
+        } else {
+            "all"
+        };
+
+        match log::export_entries(&filtered, format, scope) {
+            Ok(path) => {
+                let p_str = path.display().to_string();
+                self.last_export_path = Some(p_str.clone());
+                self.set_banner(format!("Exported log → {p_str}"), false);
+            }
+            Err(err) => self.set_banner(err, true),
+        }
+    }
+
     fn load_editor_code(&mut self) {
         let Some(detail) = &self.active_detail else {
             return;
@@ -643,11 +779,15 @@ impl AdiCodeApp {
         if self.judging {
             return;
         }
-        let Some((slug, qid)) = self
-            .active_detail
-            .as_ref()
-            .map(|d| (d.title_slug.clone(), d.question_id.clone()))
-        else {
+        let Some((slug, qid, fid, title, diff)) = self.active_detail.as_ref().map(|d| {
+            (
+                d.title_slug.clone(),
+                d.question_id.clone(),
+                d.frontend_id.clone(),
+                d.title.clone(),
+                d.difficulty.label().to_string(),
+            )
+        }) else {
             return;
         };
         if !self.config.has_auth() {
@@ -661,6 +801,7 @@ impl AdiCodeApp {
         let code = self.code.clone();
         let data_input = self.testcase_input.clone();
         let tx = self.tx.clone();
+        self.pending_judge_snapshot = Some((fid, title, slug.clone(), diff, lang.clone(), code.clone()));
 
         self.judging = true;
         self.judging_label = "Running testcases...".to_string();
@@ -679,11 +820,15 @@ impl AdiCodeApp {
         if self.judging {
             return;
         }
-        let Some((slug, qid)) = self
-            .active_detail
-            .as_ref()
-            .map(|d| (d.title_slug.clone(), d.question_id.clone()))
-        else {
+        let Some((slug, qid, fid, title, diff)) = self.active_detail.as_ref().map(|d| {
+            (
+                d.title_slug.clone(),
+                d.question_id.clone(),
+                d.frontend_id.clone(),
+                d.title.clone(),
+                d.difficulty.label().to_string(),
+            )
+        }) else {
             return;
         };
         if !self.config.has_auth() {
@@ -696,6 +841,7 @@ impl AdiCodeApp {
         let lang = self.selected_lang_slug.clone();
         let code = self.code.clone();
         let tx = self.tx.clone();
+        self.pending_judge_snapshot = Some((fid, title, slug.clone(), diff, lang.clone(), code.clone()));
 
         self.judging = true;
         self.judging_label = "Submitting solution...".to_string();
@@ -863,9 +1009,41 @@ impl AdiCodeApp {
                 }
                 WorkerMsg::JudgeFinished(res) => {
                     self.judging = false;
+                    let snapshot = self.pending_judge_snapshot.take();
                     match res {
                         Ok(jr) => {
                             let accepted = jr.status_msg.eq_ignore_ascii_case("Accepted");
+                            if let Some((fid, title, slug, diff, lang, code)) = snapshot {
+                                log::append_entry(
+                                    &mut self.practice_log,
+                                    LogEntry {
+                                        id: log::now_id(),
+                                        timestamp: log::now_timestamp(),
+                                        event_type: if jr.is_submit {
+                                            "submit".to_string()
+                                        } else {
+                                            "run".to_string()
+                                        },
+                                        question_id: fid,
+                                        title,
+                                        slug,
+                                        difficulty: diff,
+                                        lang,
+                                        code,
+                                        status: jr.status_msg.clone(),
+                                        error_detail: if accepted {
+                                            String::new()
+                                        } else {
+                                            format_judge_error_detail(&jr)
+                                        },
+                                        ai_explanation: String::new(),
+                                        topic_understanding: String::new(),
+                                        suggested_fix: String::new(),
+                                        runtime: jr.status_runtime.clone().unwrap_or_default(),
+                                        memory: jr.status_memory.clone().unwrap_or_default(),
+                                    },
+                                );
+                            }
                             if jr.is_submit {
                                 if let Some(slug) = &self.selected_slug {
                                     if let Some(p) =
@@ -944,6 +1122,65 @@ impl AdiCodeApp {
                             }
                             Err(err) => {
                                 self.ai_error = Some(err);
+                            }
+                        }
+                    }
+                }
+                WorkerMsg::AiReviewLoaded {
+                    slug,
+                    frontend_id,
+                    title,
+                    difficulty,
+                    lang_slug,
+                    code_snapshot,
+                    judge_error_snapshot,
+                    result,
+                } => {
+                    self.ai_review_loading = false;
+                    match result {
+                        Ok(rev) => {
+                            let mut err_parts = Vec::new();
+                            if !judge_error_snapshot.trim().is_empty() {
+                                err_parts.push(judge_error_snapshot.trim().to_string());
+                            }
+                            if !rev.mistakes.is_empty() {
+                                err_parts.push(
+                                    rev.mistakes
+                                        .iter()
+                                        .map(|m| format!("- {m}"))
+                                        .collect::<Vec<_>>()
+                                        .join("\n"),
+                                );
+                            }
+                            log::append_entry(
+                                &mut self.practice_log,
+                                LogEntry {
+                                    id: log::now_id(),
+                                    timestamp: log::now_timestamp(),
+                                    event_type: "ai_check".to_string(),
+                                    question_id: frontend_id,
+                                    title,
+                                    slug: slug.clone(),
+                                    difficulty,
+                                    lang: lang_slug,
+                                    code: code_snapshot,
+                                    status: rev.verdict.clone(),
+                                    error_detail: err_parts.join("\n\n"),
+                                    ai_explanation: rev.explanation.clone(),
+                                    topic_understanding: rev.topic_understanding.clone(),
+                                    suggested_fix: rev.suggested_fix.clone(),
+                                    runtime: rev.time_complexity.clone(),
+                                    memory: rev.space_complexity.clone(),
+                                },
+                            );
+                            if self.selected_slug.as_deref() == Some(slug.as_str()) {
+                                self.ai_review = Some(rev);
+                                self.ai_review_error = None;
+                            }
+                        }
+                        Err(err) => {
+                            if self.selected_slug.as_deref() == Some(slug.as_str()) {
+                                self.ai_review_error = Some(err);
                             }
                         }
                     }
@@ -1262,6 +1499,7 @@ impl AdiCodeApp {
                         || self.checking_auth
                         || self.term_running
                         || self.ai_loading
+                        || self.ai_review_loading
                         || !self.image_loading.is_empty()
                     {
                         ui.spinner();
@@ -1678,7 +1916,7 @@ impl AdiCodeApp {
             let (fid, title, slug, difficulty, ac_rate, likes, topic_tags, hints) = detail_meta;
             let stmt_size = self.config.statement_font_size;
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .selectable_label(self.center_tab == CenterTab::Description, "Description")
                     .clicked()
@@ -1708,11 +1946,33 @@ impl AdiCodeApp {
                 {
                     self.center_tab = CenterTab::AiAnswer;
                 }
+                let check_label = if self.ai_review_loading {
+                    "🔍 ..."
+                } else {
+                    "🔍 Check"
+                };
+                if ui
+                    .selectable_label(self.center_tab == CenterTab::AiCheck, check_label)
+                    .on_hover_text("Ask Gemini AI to check your code, explain mistakes & teach the topic")
+                    .clicked()
+                {
+                    self.center_tab = CenterTab::AiCheck;
+                }
                 if ui
                     .selectable_label(self.center_tab == CenterTab::Notes, "Notes")
                     .clicked()
                 {
                     self.center_tab = CenterTab::Notes;
+                }
+                if ui
+                    .selectable_label(
+                        self.center_tab == CenterTab::Log,
+                        format!("Log ({})", self.practice_log.len()),
+                    )
+                    .on_hover_text("View & export history of all code attempts, errors & AI reviews")
+                    .clicked()
+                {
+                    self.center_tab = CenterTab::Log;
                 }
                 if ui
                     .selectable_label(self.center_tab == CenterTab::Submissions, "Submissions")
@@ -1835,6 +2095,12 @@ impl AdiCodeApp {
                     }
                     CenterTab::AiAnswer => {
                         self.render_ai_answer_tab(ui, stmt_size, t);
+                    }
+                    CenterTab::AiCheck => {
+                        self.render_ai_check_tab(ui, stmt_size, t);
+                    }
+                    CenterTab::Log => {
+                        self.render_log_tab(ui, stmt_size, t);
                     }
                     CenterTab::Notes => {
                         ui.label(
@@ -2157,6 +2423,30 @@ impl AdiCodeApp {
                                         .clicked()
                                     {
                                         self.trigger_run();
+                                    }
+
+                                    let check_btn = egui::Button::new(
+                                        RichText::new(if self.ai_review_loading {
+                                            "Checking..."
+                                        } else {
+                                            "🔍 Check"
+                                        })
+                                        .color(Color32::WHITE)
+                                        .size(12.0),
+                                    )
+                                    .fill(t.accent)
+                                    .min_size(Vec2::new(72.0, 26.0));
+                                    if ui
+                                        .add_enabled(
+                                            self.active_detail.is_some() && !self.ai_review_loading,
+                                            check_btn,
+                                        )
+                                        .on_hover_text(
+                                            "Check your code with Gemini AI, explain mistakes & log it",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.trigger_ai_code_check();
                                     }
 
                                     if self.selected_lang_slug.starts_with("python") {
@@ -2503,12 +2793,16 @@ impl AdiCodeApp {
                                         });
                                 }
                                 BottomTab::Result => {
+                                    let mut ask_ai_check = false;
                                     egui::ScrollArea::vertical()
                                         .id_salt("res_scroll")
                                         .auto_shrink([false, false])
                                         .show(ui, |ui| {
-                                            self.render_result_view(ui, t);
+                                            ask_ai_check = self.render_result_view(ui, t);
                                         });
+                                    if ask_ai_check {
+                                        self.trigger_ai_code_check();
+                                    }
                                 }
                                 BottomTab::Terminal => {
                                     self.render_terminal_tab(ui, t, bottom_h);
@@ -2743,31 +3037,32 @@ impl AdiCodeApp {
         });
     }
 
-    fn render_result_view(&self, ui: &mut egui::Ui, t: &Theme) {
+    fn render_result_view(&self, ui: &mut egui::Ui, t: &Theme) -> bool {
+        let mut ask_ai_check = false;
         let cfs = self.config.console_font_size;
         if self.judging {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(RichText::new(&self.judging_label).size(cfs).color(t.accent));
             });
-            return;
+            return false;
         }
 
         if let Some(err) = &self.judge_error {
             ui.label(RichText::new("Error").strong().color(t.red));
             ui.label(RichText::new(err).size(cfs).color(t.text_primary));
-            return;
+            return false;
         }
 
         let Some(res) = &self.judge_result else {
             ui.label(
                 RichText::new(
-                    "Click Run (Ctrl+Enter), Submit (Ctrl+Shift+Enter), or ⚡ Local to run Python locally.",
+                    "Click Run (Ctrl+Enter), Submit (Ctrl+Shift+Enter), 🔍 Check, or ⚡ Local.",
                 )
                 .size(cfs - 0.5)
                 .color(t.text_muted),
             );
-            return;
+            return false;
         };
 
         let is_accepted = res.status_msg.eq_ignore_ascii_case("Accepted");
@@ -2818,20 +3113,36 @@ impl AdiCodeApp {
                         .color(t.text_primary),
                 );
             }
+
+            if !is_accepted
+                && ui
+                    .add_enabled(
+                        !self.ai_review_loading,
+                        egui::Button::new(
+                            RichText::new("🔍 Explain Error with AI")
+                                .size(11.5)
+                                .color(Color32::WHITE),
+                        )
+                        .fill(t.accent),
+                    )
+                    .clicked()
+            {
+                ask_ai_check = true;
+            }
         });
 
         ui.add_space(6.0);
 
         if let Some(err) = res.full_compile_error.as_ref().or(res.compile_error.as_ref()) {
             code_box(ui, "Compile Error", err, t.red, t, cfs);
-            return;
+            return ask_ai_check;
         }
         if let Some(err) = res.full_runtime_error.as_ref().or(res.runtime_error.as_ref()) {
             code_box(ui, "Runtime Error", err, t.red, t, cfs);
             if let Some(tc) = &res.last_testcase {
                 code_box(ui, "Last Executed Input", tc, t.text_muted, t, cfs);
             }
-            return;
+            return ask_ai_check;
         }
 
         if res.is_submit {
@@ -2903,6 +3214,7 @@ impl AdiCodeApp {
                 ui.add_space(6.0);
             }
         }
+        ask_ai_check
     }
 
     fn render_zoom_modal(&mut self, ctx: &egui::Context) {
@@ -3255,8 +3567,13 @@ impl AdiCodeApp {
                 let q = self.palette_query.trim().to_ascii_lowercase();
                 let mut cmds: Vec<(String, String, &'static str)> = vec![
                     ("ai".into(), "AI: Open Answer Tab".into(), ""),
+                    ("ai_check".into(), "AI: Check My Code & Explain Mistakes".into(), ""),
                     ("ai_gen".into(), "AI: Generate / Regenerate Answer".into(), ""),
                     ("ai_insert".into(), "AI: Insert Answer into Editor".into(), ""),
+                    ("log".into(), "Log: Open Practice Log & Export".into(), ""),
+                    ("log_md".into(), "Log: Export as Markdown (.md)".into(), ""),
+                    ("log_csv".into(), "Log: Export as CSV (.csv)".into(), ""),
+                    ("log_json".into(), "Log: Export as JSON (.json)".into(), ""),
                     ("run".into(), "LeetCode: Run Testcases".into(), "Ctrl+Enter"),
                     ("submit".into(), "LeetCode: Submit Solution".into(), "Ctrl+Shift+Enter"),
                     ("local".into(), "Python: Run Editor Locally".into(), "F5"),
@@ -3317,12 +3634,20 @@ impl AdiCodeApp {
                     self.config.show_problem = true;
                     self.center_tab = CenterTab::AiAnswer;
                 }
+                "ai_check" => self.trigger_ai_code_check(),
                 "ai_gen" => {
                     self.config.show_problem = true;
                     self.center_tab = CenterTab::AiAnswer;
                     self.load_or_request_ai_solution(true);
                 }
                 "ai_insert" => self.insert_ai_solution_into_editor(),
+                "log" => {
+                    self.config.show_problem = true;
+                    self.center_tab = CenterTab::Log;
+                }
+                "log_md" => self.export_practice_log(ExportFormat::Markdown),
+                "log_csv" => self.export_practice_log(ExportFormat::Csv),
+                "log_json" => self.export_practice_log(ExportFormat::Json),
                 "run" => self.trigger_run(),
                 "submit" => self.trigger_submit(),
                 "local" => {
@@ -3667,6 +3992,509 @@ impl AdiCodeApp {
         }
     }
 
+    fn render_ai_check_tab(&mut self, ui: &mut egui::Ui, stmt_size: f32, t: &Theme) {
+        let mut trigger_check = false;
+        let mut copy_fix: Option<String> = None;
+        let mut apply_fix: Option<String> = None;
+
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    !self.ai_review_loading && self.active_detail.is_some(),
+                    egui::Button::new(
+                        RichText::new(if self.ai_review_loading {
+                            "Checking..."
+                        } else {
+                            "🔍 Check My Code"
+                        })
+                        .size(11.5)
+                        .color(Color32::WHITE),
+                    )
+                    .fill(t.accent),
+                )
+                .on_hover_text(
+                    "Analyze your editor code (plus any latest judge error), explain mistakes & teach the topic",
+                )
+                .clicked()
+            {
+                trigger_check = true;
+            }
+
+            if let Some(rev) = self.ai_review.as_ref() {
+                if !rev.suggested_fix.trim().is_empty() {
+                    if ui.small_button("Copy Fix").clicked() {
+                        copy_fix = Some(rev.suggested_fix.clone());
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Apply Fix → Editor")
+                                    .size(11.5)
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(t.green),
+                        )
+                        .clicked()
+                    {
+                        apply_fix = Some(rev.suggested_fix.clone());
+                    }
+                }
+            }
+        });
+
+        ui.add_space(6.0);
+
+        if self.ai_review_loading {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    RichText::new(format!(
+                        "Reviewing your {} code with {}...",
+                        self.selected_lang_slug, self.config.gemini_model
+                    ))
+                    .size(stmt_size - 0.5)
+                    .color(t.accent),
+                );
+            });
+            return;
+        }
+
+        if let Some(err) = self.ai_review_error.clone() {
+            egui::Frame::new()
+                .fill(Color32::from_rgba_unmultiplied(t.red.r(), t.red.g(), t.red.b(), 26))
+                .stroke(Stroke::new(1.0_f32, t.red))
+                .corner_radius(7.0)
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Check Error").strong().color(t.red));
+                    ui.add_space(3.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(err)
+                                .size(stmt_size - 1.0)
+                                .color(t.text_primary),
+                        )
+                        .wrap()
+                        .selectable(true),
+                    );
+                });
+            ui.add_space(6.0);
+        }
+
+        if let Some(rev) = self.ai_review.clone() {
+            let v_color = if rev.is_correct { t.green } else { t.red };
+            ui.horizontal_wrapped(|ui| {
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(
+                        v_color.r(),
+                        v_color.g(),
+                        v_color.b(),
+                        32,
+                    ))
+                    .corner_radius(8.0)
+                    .inner_margin(Margin::symmetric(9, 3))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(&rev.verdict)
+                                .strong()
+                                .size(12.0)
+                                .color(v_color),
+                        );
+                    });
+                ui.label(
+                    RichText::new(format!("Time: {}", rev.time_complexity))
+                        .size(11.5)
+                        .color(t.text_primary),
+                );
+                ui.label(
+                    RichText::new(format!("Space: {}", rev.space_complexity))
+                        .size(11.5)
+                        .color(t.text_primary),
+                );
+                ui.label(
+                    RichText::new(format!("• {} (saved to Log)", rev.model))
+                        .size(11.0)
+                        .color(t.text_muted),
+                );
+            });
+
+            if !rev.summary.is_empty() {
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&rev.summary)
+                            .size(stmt_size)
+                            .strong()
+                            .color(t.text_primary),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+            }
+
+            if !rev.mistakes.is_empty() {
+                ui.add_space(10.0);
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(t.red.r(), t.red.g(), t.red.b(), 20))
+                    .stroke(Stroke::new(1.0_f32, t.red))
+                    .corner_radius(7.0)
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(
+                            RichText::new("Where You Went Wrong")
+                                .strong()
+                                .size(stmt_size)
+                                .color(t.red),
+                        );
+                        ui.add_space(4.0);
+                        for m in &rev.mistakes {
+                            ui.horizontal_top(|ui| {
+                                ui.label(RichText::new("✗").color(t.red).size(stmt_size - 0.5));
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(m)
+                                            .size(stmt_size - 0.5)
+                                            .color(t.text_primary),
+                                    )
+                                    .wrap()
+                                    .selectable(true),
+                                );
+                            });
+                            ui.add_space(2.0);
+                        }
+                    });
+            }
+
+            if !rev.explanation.is_empty() {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("Explanation")
+                        .strong()
+                        .size(stmt_size)
+                        .color(t.accent),
+                );
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&rev.explanation)
+                            .size(stmt_size - 0.5)
+                            .color(t.text_primary),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+            }
+
+            if !rev.topic_understanding.is_empty() {
+                ui.add_space(10.0);
+                egui::Frame::new()
+                    .fill(t.bg_elevated)
+                    .stroke(Stroke::new(1.0_f32, t.accent_secondary))
+                    .corner_radius(7.0)
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(
+                            RichText::new("Topic Understanding")
+                                .strong()
+                                .size(stmt_size)
+                                .color(t.accent_secondary),
+                        );
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&rev.topic_understanding)
+                                    .size(stmt_size - 0.5)
+                                    .color(t.text_primary),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        );
+                    });
+            }
+
+            if !rev.suggested_fix.trim().is_empty() {
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new(format!("Suggested Fix ({})", rev.lang_slug))
+                        .strong()
+                        .size(stmt_size)
+                        .color(t.green),
+                );
+                ui.add_space(4.0);
+                let job = syntax::highlight_code(
+                    &rev.suggested_fix,
+                    &rev.lang_slug,
+                    (stmt_size - 0.5).max(10.5),
+                    t,
+                );
+                egui::Frame::new()
+                    .fill(t.bg_code_block)
+                    .stroke(Stroke::new(1.0_f32, t.border))
+                    .corner_radius(7.0)
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        egui::ScrollArea::horizontal()
+                            .id_salt("ai_fix_hscroll")
+                            .show(ui, |ui| {
+                                ui.add(egui::Label::new(job).selectable(true));
+                            });
+                    });
+            }
+            ui.add_space(14.0);
+        } else if self.ai_review_error.is_none() {
+            ui.label(
+                RichText::new(
+                    "Write your solution in the editor, then click '🔍 Check My Code' (here or in the editor toolbar). Gemini will spot mistakes, explain why, teach the core topic, and save the full report to your exportable Log.",
+                )
+                .size(stmt_size - 0.5)
+                .color(t.text_muted),
+            );
+        }
+
+        if let Some(code) = copy_fix {
+            ui.ctx().copy_text(code);
+            self.set_banner("Copied suggested fix", false);
+        }
+        if let Some(code) = apply_fix {
+            self.code = code;
+            self.dirty_draft = true;
+            self.last_edit_at = Some(Instant::now());
+            self.draft_status = "Fixed by AI".to_string();
+            self.set_banner("Applied suggested fix to editor", false);
+        }
+        if trigger_check {
+            self.trigger_ai_code_check();
+        }
+    }
+
+    fn render_log_tab(&mut self, ui: &mut egui::Ui, stmt_size: f32, t: &Theme) {
+        let mut export_fmt: Option<ExportFormat> = None;
+        let mut load_code: Option<(String, String)> = None;
+
+        ui.horizontal_wrapped(|ui| {
+            let current_slug = self.selected_slug.as_deref().unwrap_or("");
+            let cur_count = self
+                .practice_log
+                .iter()
+                .filter(|e| e.slug == current_slug)
+                .count();
+            if ui
+                .selectable_label(
+                    !self.log_only_current,
+                    format!("All ({})", self.practice_log.len()),
+                )
+                .clicked()
+            {
+                self.log_only_current = false;
+            }
+            if ui
+                .selectable_label(self.log_only_current, format!("This Q ({cur_count})"))
+                .clicked()
+            {
+                self.log_only_current = true;
+            }
+
+            ui.separator();
+
+            if ui
+                .add_enabled(!self.practice_log.is_empty(), egui::Button::new("Export .md").small())
+                .on_hover_text("Export Markdown study log to ~/Downloads")
+                .clicked()
+            {
+                export_fmt = Some(ExportFormat::Markdown);
+            }
+            if ui
+                .add_enabled(!self.practice_log.is_empty(), egui::Button::new("Export .csv").small())
+                .on_hover_text("Export CSV spreadsheet to ~/Downloads")
+                .clicked()
+            {
+                export_fmt = Some(ExportFormat::Csv);
+            }
+            if ui
+                .add_enabled(!self.practice_log.is_empty(), egui::Button::new("Export .json").small())
+                .on_hover_text("Export raw JSON log to ~/Downloads")
+                .clicked()
+            {
+                export_fmt = Some(ExportFormat::Json);
+            }
+
+            if !self.practice_log.is_empty() {
+                let clear_lbl = if self.log_clear_armed {
+                    "Confirm Clear?"
+                } else {
+                    "Clear"
+                };
+                if ui
+                    .add(egui::Button::new(
+                        RichText::new(clear_lbl)
+                            .size(11.0)
+                            .color(if self.log_clear_armed { t.red } else { t.text_muted }),
+                    ).small())
+                    .clicked()
+                {
+                    if self.log_clear_armed {
+                        let _ = log::clear_log(&mut self.practice_log);
+                        self.log_clear_armed = false;
+                        self.set_banner("Practice log cleared", false);
+                    } else {
+                        self.log_clear_armed = true;
+                    }
+                }
+            }
+        });
+
+        if let Some(p) = &self.last_export_path {
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("Last export: {p}"))
+                        .size(11.0)
+                        .color(t.green),
+                )
+                .wrap()
+                .selectable(true),
+            );
+        }
+
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!(
+                "Auto-logs every Run, Submit, and AI Check at {}",
+                log::log_path().display()
+            ))
+            .size(10.5)
+            .color(t.text_muted),
+        );
+        ui.add_space(6.0);
+
+        let current_slug = self.selected_slug.as_deref().unwrap_or("");
+        let visible: Vec<LogEntry> = self
+            .practice_log
+            .iter()
+            .filter(|e| !self.log_only_current || e.slug == current_slug)
+            .cloned()
+            .collect();
+
+        if visible.is_empty() {
+            ui.label(
+                RichText::new(
+                    "No log entries yet. Run, Submit, or click 🔍 Check to start building your study log.",
+                )
+                .size(stmt_size - 0.5)
+                .color(t.text_muted),
+            );
+        } else {
+            for entry in &visible {
+                let is_good = entry.status.eq_ignore_ascii_case("Accepted")
+                    || entry.status.to_ascii_lowercase().starts_with("correct");
+                let status_col = if is_good { t.green } else { t.red };
+                let badge = match entry.event_type.as_str() {
+                    "ai_check" => "CHECK",
+                    "submit" => "SUBMIT",
+                    _ => "RUN",
+                };
+                let header = format!(
+                    "[{badge}] #{}. {} — {} ({})",
+                    entry.question_id, entry.title, entry.status, entry.timestamp
+                );
+                egui::CollapsingHeader::new(RichText::new(header).size(12.0).color(status_col))
+                    .id_salt(("log_entry", entry.id))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Lang: {}  •  {}",
+                                    entry.lang, entry.difficulty
+                                ))
+                                .size(11.0)
+                                .color(t.text_muted),
+                            );
+                            if !entry.runtime.is_empty() || !entry.memory.is_empty() {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "•  {} / {}",
+                                        entry.runtime, entry.memory
+                                    ))
+                                    .size(11.0)
+                                    .color(t.text_muted),
+                                );
+                            }
+                            if ui.small_button("Load into Editor").clicked() {
+                                load_code = Some((entry.lang.clone(), entry.code.clone()));
+                            }
+                        });
+
+                        if !entry.error_detail.trim().is_empty() {
+                            code_box(ui, "Error / Mistakes", &entry.error_detail, t.red, t, stmt_size);
+                        }
+                        if !entry.ai_explanation.trim().is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Explanation")
+                                    .strong()
+                                    .size(11.5)
+                                    .color(t.accent),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&entry.ai_explanation)
+                                        .size(stmt_size - 1.0)
+                                        .color(t.text_primary),
+                                )
+                                .wrap()
+                                .selectable(true),
+                            );
+                        }
+                        if !entry.topic_understanding.trim().is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Topic Understanding")
+                                    .strong()
+                                    .size(11.5)
+                                    .color(t.accent_secondary),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&entry.topic_understanding)
+                                        .size(stmt_size - 1.0)
+                                        .color(t.text_primary),
+                                )
+                                .wrap()
+                                .selectable(true),
+                            );
+                        }
+                        code_box(ui, "Code Written", &entry.code, t.text_primary, t, stmt_size);
+                        if !entry.suggested_fix.trim().is_empty() {
+                            code_box(
+                                ui,
+                                "Suggested Fix",
+                                &entry.suggested_fix,
+                                t.green,
+                                t,
+                                stmt_size,
+                            );
+                        }
+                    });
+                ui.add_space(3.0);
+            }
+        }
+
+        if let Some(fmt) = export_fmt {
+            self.export_practice_log(fmt);
+        }
+        if let Some((lang, code)) = load_code {
+            self.selected_lang_slug = lang;
+            self.code = code;
+            self.dirty_draft = true;
+            self.last_edit_at = Some(Instant::now());
+            self.draft_status = "From Log".to_string();
+            self.set_banner("Loaded logged code into editor", false);
+        }
+    }
+
     fn render_shortcuts_modal(&mut self, ctx: &egui::Context, t: &Theme) {
         if !self.show_shortcuts {
             return;
@@ -3761,6 +4589,7 @@ impl eframe::App for AdiCodeApp {
             || self.checking_auth
             || self.term_running
             || self.ai_loading
+            || self.ai_review_loading
             || !self.image_loading.is_empty()
         {
             ctx.request_repaint_after(Duration::from_millis(120));
@@ -3849,6 +4678,36 @@ fn build_example_block_job(text: &str, font_size: f32, t: &Theme) -> LayoutJob {
         }
     }
     job
+}
+
+fn format_judge_error_detail(jr: &JudgeResult) -> String {
+    let mut parts = Vec::new();
+    parts.push(format!("Status: {}", jr.status_msg));
+    if let (Some(ok), Some(tot)) = (jr.total_correct, jr.total_testcases) {
+        parts.push(format!("Passed: {ok}/{tot}"));
+    }
+    if let Some(err) = jr.full_compile_error.as_ref().or(jr.compile_error.as_ref()) {
+        parts.push(format!("Compile Error:\n{err}"));
+    }
+    if let Some(err) = jr.full_runtime_error.as_ref().or(jr.runtime_error.as_ref()) {
+        parts.push(format!("Runtime Error:\n{err}"));
+    }
+    if let Some(tc) = &jr.last_testcase {
+        parts.push(format!("Input:\n{tc}"));
+    }
+    if let Some(out) = &jr.code_output {
+        parts.push(format!("Your Output:\n{out}"));
+    }
+    if let Some(exp) = &jr.expected_output {
+        parts.push(format!("Expected Output:\n{exp}"));
+    }
+    if jr.last_testcase.is_none() && !jr.code_answer.is_empty() {
+        parts.push(format!("Outputs: {:?}", jr.code_answer));
+        if !jr.expected_code_answer.is_empty() {
+            parts.push(format!("Expected: {:?}", jr.expected_code_answer));
+        }
+    }
+    parts.join("\n")
 }
 
 fn code_box(
