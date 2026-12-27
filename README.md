@@ -103,6 +103,13 @@ cargo build --release
    *(Tip: or copy the full `Cookie:` header from the Network tab and use **Quick Paste** in the Connect popup.)*
 4. Click **Save & Verify** — ADI Code checks your session, loads your solved stats, and syncs the question bank.
 
+### ✨ Configuring Gemini AI Solutions
+
+1. Open **Account** (top-right) → **Gemini AI Solutions**.
+2. Paste your Google AI Studio Gemini API key *(or export `GEMINI_API_KEY` in your shell)*.
+3. Choose a model (`gemini-2.5-flash` default) and keep **Auto-generate** checked to automatically generate approaches, complexity, step-by-step guides, edge cases, and solution code in the **`✨ Answer`** tab for every opened problem.
+4. Generated answers are cached locally in `~/.local/share/adi-code/ai_solutions/`, and your API key is stored locally only in `~/.config/adi-code/config.json` (`0600` permissions).
+
 ---
 
 ## ⌨️ Keyboard Shortcuts
