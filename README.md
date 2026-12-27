@@ -34,7 +34,8 @@ Solving LeetCode in a browser tab eats hundreds of megabytes of RAM and stutters
 ## ✨ Features
 
 ### Code Editor (VS Code Ergonomics)
-- **Live syntax highlighting** (Python 3 keywords, builtins, decorators, strings, comments, numbers, function calls — plus C++/Rust/JS/Java basics)
+- **Semantic syntax highlighting & per-variable colors** — every variable gets a deterministic theme-harmonized color, plus distinct colors for **keywords**, **functions**, **types/classes**, **parameters**, **properties**, **operators**, **strings**, **f-string `{expr}`**, **comments**, and **numbers**
+- **Interactive coding arena** — live active-variable HUD pill (`● nums ×4`), occurrence highlighting across the file, **rainbow brackets** with active matching-pair glow, **4-space vertical indent guides**, **active-line highlight bar**, generous **1.48× line spacing**, inline **color legend**, `−/+` font controls, **`Var Colors` / `Guides` toggles**, and one-click **`Tidy`** formatting
 - **Smart auto-indent on `Enter`** — preserves indentation and auto-indents **+4 spaces** after `:` (Python) or `{` (brace languages)
 - **Multi-line `Tab` / `Shift+Tab`** indent & dedent + **Smart `Backspace`** (deletes 4 spaces at once)
 - **Auto-closing pairs** for `()`, `[]`, `{}`, `""`, `''`

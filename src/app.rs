@@ -207,6 +207,7 @@ pub struct AdiCodeApp {
     show_shortcuts: bool,
     cursor_line: usize,
     cursor_col: usize,
+    cursor_char_idx: usize,
     editor_focus_requested: bool,
 
     // Track last pane rects for per-segment Ctrl+Scroll zoom
@@ -307,6 +308,7 @@ impl AdiCodeApp {
             show_shortcuts: false,
             cursor_line: 1,
             cursor_col: 1,
+            cursor_char_idx: 0,
             editor_focus_requested: false,
             rect_bank: Rect::NOTHING,
             rect_problem: Rect::NOTHING,
@@ -2485,8 +2487,160 @@ impl AdiCodeApp {
                 } else {
                     0.0
                 };
+                let arena_bar_h = 28.0_f32;
+
+                // Slim interactive coding arena bar (live variable pill, color legend, spacing & toggles)
+                let font_size_now = self.config.font_size;
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(
+                        t.bg_elevated.r(),
+                        t.bg_elevated.g(),
+                        t.bg_elevated.b(),
+                        if t.is_dark { 175 } else { 215 },
+                    ))
+                    .inner_margin(Margin::symmetric(12, 4))
+                    .stroke(Stroke::new(1.0_f32, t.border))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            // Live active variable pill under caret
+                            if let Some(word) =
+                                syntax::word_at_char_index(&self.code, self.cursor_char_idx)
+                            {
+                                let hits = syntax::count_identifier_occurrences(&self.code, word);
+                                let wcol = syntax::variable_color(word, t);
+                                egui::Frame::new()
+                                    .fill(Color32::from_rgba_unmultiplied(
+                                        wcol.r(),
+                                        wcol.g(),
+                                        wcol.b(),
+                                        38,
+                                    ))
+                                    .stroke(Stroke::new(1.0_f32, wcol))
+                                    .corner_radius(6.0)
+                                    .inner_margin(Margin::symmetric(7, 1))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(format!("● {word} ×{hits}"))
+                                                .size(11.0)
+                                                .strong()
+                                                .color(wcol),
+                                        );
+                                    })
+                                    .response
+                                    .on_hover_text(
+                                        "Active identifier under cursor (all occurrences highlighted)",
+                                    );
+                                ui.separator();
+                            } else {
+                                let var_count =
+                                    syntax::count_unique_vars(&self.code, &self.selected_lang_slug);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} lines • {var_count} vars",
+                                        self.code.lines().count().max(1)
+                                    ))
+                                    .size(10.5)
+                                    .color(t.text_muted),
+                                );
+                                ui.separator();
+                            }
+
+                            // Compact interactive syntax color legend
+                            for (lbl, col, tip) in [
+                                ("kw", t.syn_keyword, "Keywords (def, if, return, for...)"),
+                                ("fn", t.syn_func, "Functions & methods"),
+                                ("type", t.syn_type, "Classes & types (ListNode, Solution)"),
+                                ("param", t.syn_param, "Function parameters"),
+                                ("var", t.syn_vars[0], "Variables (unique color per name)"),
+                                ("num", t.syn_number, "Numbers"),
+                                ("str", t.syn_string, "Strings"),
+                                ("op", t.syn_operator, "Operators (+, ==, ->, :)"),
+                            ] {
+                                ui.label(RichText::new(lbl).size(10.5).strong().color(col))
+                                    .on_hover_text(tip);
+                            }
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .small_button("Tidy")
+                                        .on_hover_text(
+                                            "Convert tabs to 4 spaces and strip trailing whitespace",
+                                        )
+                                        .clicked()
+                                    {
+                                        let tidied = self
+                                            .code
+                                            .lines()
+                                            .map(|l| l.replace('\t', "    ").trim_end().to_string())
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        if tidied != self.code {
+                                            self.code = tidied;
+                                            self.dirty_draft = true;
+                                            self.last_edit_at = Some(Instant::now());
+                                            self.draft_status = "Tidied".to_string();
+                                            self.set_banner("Tidied indentation & whitespace", false);
+                                        }
+                                    }
+
+                                    if ui
+                                        .selectable_label(
+                                            self.config.show_indent_guides,
+                                            RichText::new("Guides").size(10.5),
+                                        )
+                                        .on_hover_text("Toggle indent guides & active-line highlight")
+                                        .clicked()
+                                    {
+                                        self.config.show_indent_guides =
+                                            !self.config.show_indent_guides;
+                                        let _ = config::save_config(&self.config);
+                                    }
+
+                                    if ui
+                                        .selectable_label(
+                                            self.config.var_colors,
+                                            RichText::new("Var Colors").size(10.5),
+                                        )
+                                        .on_hover_text("Toggle semantic per-variable coloring")
+                                        .clicked()
+                                    {
+                                        self.config.var_colors = !self.config.var_colors;
+                                        let _ = config::save_config(&self.config);
+                                    }
+
+                                    ui.separator();
+
+                                    if ui
+                                        .small_button("+")
+                                        .on_hover_text("Increase editor font size")
+                                        .clicked()
+                                    {
+                                        self.config.font_size =
+                                            (self.config.font_size + 1.0).clamp(10.0, 30.0);
+                                    }
+                                    ui.label(
+                                        RichText::new(format!("{font_size_now:.0}px"))
+                                            .size(10.5)
+                                            .color(t.text_muted),
+                                    );
+                                    if ui
+                                        .small_button("−")
+                                        .on_hover_text("Decrease editor font size")
+                                        .clicked()
+                                    {
+                                        self.config.font_size =
+                                            (self.config.font_size - 1.0).clamp(10.0, 30.0);
+                                    }
+                                },
+                            );
+                        });
+                    });
+
                 let editor_h = (total_h
                     - bottom_h
+                    - arena_bar_h
                     - if self.config.show_bottom {
                         splitter_h
                     } else {
@@ -2494,10 +2648,10 @@ impl AdiCodeApp {
                     })
                 .max(100.0);
 
-                // Code editor with syntax highlighting & line numbers
+                // Code editor with spacious line height, colored variables, active-line band & indent guides
                 let editor_frame = egui::Frame::new()
                     .fill(t.bg_editor)
-                    .inner_margin(Margin::symmetric(8, 8))
+                    .inner_margin(Margin::symmetric(0, 8))
                     .show(ui, |ui| {
                         ui.set_height((editor_h - 16.0).max(80.0));
                         egui::ScrollArea::both()
@@ -2506,44 +2660,97 @@ impl AdiCodeApp {
                             .show(ui, |ui| {
                                 let line_count = self.code.lines().count().max(1);
                                 let font_size = self.config.font_size;
+                                let lh = syntax::code_line_height(font_size);
                                 let mono = FontId::new(font_size, FontFamily::Monospace);
                                 let lang_slug = self.selected_lang_slug.clone();
                                 let theme_copy = *t;
+                                let cursor_char = self.cursor_char_idx;
+                                let var_colors = self.config.var_colors;
+                                let show_guides = self.config.show_indent_guides;
 
                                 ui.horizontal_top(|ui| {
-                                    let mut nums = LayoutJob::default();
-                                    for i in 1..=line_count {
-                                        let color = if i == self.cursor_line {
-                                            t.accent
-                                        } else {
-                                            t.syn_comment
-                                        };
-                                        nums.append(
-                                            &format!("{i:>3}\n"),
-                                            0.0,
-                                            TextFormat {
-                                                font_id: mono.clone(),
-                                                color,
-                                                ..Default::default()
-                                            },
-                                        );
-                                    }
-                                    ui.add(egui::Label::new(nums).selectable(false));
+                                    // Styled line-number gutter with matching line height & active-line bar
+                                    let gutter_frame = egui::Frame::new()
+                                        .fill(Color32::from_rgba_unmultiplied(
+                                            t.bg_panel.r(),
+                                            t.bg_panel.g(),
+                                            t.bg_panel.b(),
+                                            if t.is_dark { 165 } else { 200 },
+                                        ))
+                                        .inner_margin(Margin {
+                                            left: 10,
+                                            right: 10,
+                                            top: 0,
+                                            bottom: 0,
+                                        })
+                                        .show(ui, |ui| {
+                                            let mut nums = LayoutJob::default();
+                                            for i in 1..=line_count {
+                                                let color = if i == self.cursor_line {
+                                                    t.accent
+                                                } else {
+                                                    t.syn_comment
+                                                };
+                                                let bg = if show_guides && i == self.cursor_line {
+                                                    Color32::from_rgba_unmultiplied(
+                                                        t.accent.r(),
+                                                        t.accent.g(),
+                                                        t.accent.b(),
+                                                        24,
+                                                    )
+                                                } else {
+                                                    Color32::TRANSPARENT
+                                                };
+                                                nums.append(
+                                                    &format!("{i:>3}\n"),
+                                                    0.0,
+                                                    TextFormat {
+                                                        font_id: mono.clone(),
+                                                        color,
+                                                        background: bg,
+                                                        line_height: Some(lh),
+                                                        ..Default::default()
+                                                    },
+                                                );
+                                            }
+                                            ui.add(egui::Label::new(nums).selectable(false));
+                                        });
+                                    let g_rect = gutter_frame.response.rect;
+                                    // Divider line between gutter and code
+                                    ui.painter().line_segment(
+                                        [g_rect.right_top(), g_rect.right_bottom()],
+                                        Stroke::new(1.0_f32, t.border),
+                                    );
+                                    // Crisp active-line indicator bar on the left edge of the gutter
+                                    let active_y = g_rect.top()
+                                        + (self.cursor_line.saturating_sub(1) as f32) * lh;
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_size(
+                                            egui::pos2(g_rect.left(), active_y),
+                                            Vec2::new(3.0, lh),
+                                        ),
+                                        1.5,
+                                        t.accent,
+                                    );
+
+                                    ui.add_space(10.0);
 
                                     let mut layouter =
                                         |ui: &egui::Ui, string: &str, wrap_width: f32| {
-                                            let mut job = syntax::highlight_code(
+                                            let mut job = syntax::highlight_code_interactive(
                                                 string,
                                                 &lang_slug,
                                                 font_size,
                                                 &theme_copy,
+                                                Some(cursor_char),
+                                                var_colors,
                                             );
                                             job.wrap.max_width = wrap_width;
                                             ui.fonts(|f| f.layout_job(job))
                                         };
 
                                     let editor_id = ui.id().with("main_code_editor");
-                                    let avail_w = ui.available_width().max(320.0);
+                                    let avail_w = (ui.available_width() - 12.0).max(320.0);
 
                                     // Handle Ctrl+/, Ctrl+D, Ctrl+Shift+K, Tab/Shift+Tab, smart Backspace
                                     let smart_mod = if ui.memory(|m| m.has_focus(editor_id)) {
@@ -2564,18 +2771,73 @@ impl AdiCodeApp {
                                                 && !i.modifiers.command
                                         });
 
-                                    let editor_resp = ui.add_sized(
-                                        [avail_w, (editor_h - 24.0).max(200.0)],
-                                        egui::TextEdit::multiline(&mut self.code)
-                                            .id(editor_id)
-                                            .font(mono)
-                                            .code_editor()
-                                            .lock_focus(true)
-                                            .frame(false)
-                                            .desired_width(f32::INFINITY)
-                                            .layouter(&mut layouter)
-                                            .hint_text("Write your solution here...  (Ctrl+Shift+P for Command Palette)"),
-                                    );
+                                    // Reserve a background layer slot so active-line band & indent guides sit BEHIND text
+                                    let bg_slot = ui.painter().add(egui::Shape::Noop);
+
+                                    let te_out = egui::TextEdit::multiline(&mut self.code)
+                                        .id(editor_id)
+                                        .font(mono.clone())
+                                        .code_editor()
+                                        .lock_focus(true)
+                                        .frame(false)
+                                        .desired_width(avail_w)
+                                        .min_size(Vec2::new(avail_w, (editor_h - 24.0).max(200.0)))
+                                        .layouter(&mut layouter)
+                                        .hint_text("Write your solution here...  (Ctrl+Shift+P for Command Palette)")
+                                        .show(ui);
+
+                                    let editor_resp = te_out.response;
+
+                                    if show_guides {
+                                        let mut bg_shapes = Vec::new();
+                                        let text_rect = te_out.galley_pos;
+                                        let band_w = avail_w.max(te_out.galley.size().x + 24.0);
+                                        let band_y = text_rect.y
+                                            + (self.cursor_line.saturating_sub(1) as f32) * lh;
+                                        bg_shapes.push(egui::Shape::rect_filled(
+                                            Rect::from_min_size(
+                                                egui::pos2(text_rect.x - 6.0, band_y),
+                                                Vec2::new(band_w + 12.0, lh),
+                                            ),
+                                            2.0,
+                                            Color32::from_rgba_unmultiplied(
+                                                t.accent.r(),
+                                                t.accent.g(),
+                                                t.accent.b(),
+                                                if t.is_dark { 18 } else { 15 },
+                                            ),
+                                        ));
+
+                                        // Subtle vertical 4-space indent guides
+                                        let char_w = ui.fonts(|f| f.glyph_width(&mono, ' '));
+                                        let indent_step_px = char_w * 4.0;
+                                        let guide_col = Color32::from_rgba_unmultiplied(
+                                            t.border.r(),
+                                            t.border.g(),
+                                            t.border.b(),
+                                            if t.is_dark { 95 } else { 115 },
+                                        );
+                                        let mut row_y = text_rect.y;
+                                        for line in self.code.split('\n') {
+                                            let spaces = line
+                                                .bytes()
+                                                .take_while(|b| *b == b' ')
+                                                .count();
+                                            let levels = spaces / 4;
+                                            for lvl in 1..=levels {
+                                                let gx = text_rect.x + (lvl as f32) * indent_step_px;
+                                                bg_shapes.push(egui::Shape::line_segment(
+                                                    [
+                                                        egui::pos2(gx, row_y),
+                                                        egui::pos2(gx, row_y + lh),
+                                                    ],
+                                                    Stroke::new(1.0_f32, guide_col),
+                                                ));
+                                            }
+                                            row_y += lh;
+                                        }
+                                        ui.painter().set(bg_slot, egui::Shape::Vec(bg_shapes));
+                                    }
 
                                     if self.editor_focus_requested {
                                         editor_resp.request_focus();
@@ -2598,11 +2860,12 @@ impl AdiCodeApp {
                                         );
                                     }
 
-                                    // Update live cursor Ln, Col for VS Code status bar
+                                    // Update live cursor char index, Ln, Col for interactive highlighting & status bar
                                     if let Some(state) =
                                         egui::TextEdit::load_state(ui.ctx(), editor_id)
                                     {
                                         if let Some(range) = state.cursor.char_range() {
+                                            self.cursor_char_idx = range.primary.index;
                                             let (ln, col) = editor::line_col_from_char(
                                                 &self.code,
                                                 range.primary.index,

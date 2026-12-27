@@ -183,6 +183,10 @@ pub struct AppConfig {
     pub gemini_model: String,
     #[serde(default = "default_true")]
     pub auto_generate_ai: bool,
+    #[serde(default = "default_true")]
+    pub var_colors: bool,
+    #[serde(default = "default_true")]
+    pub show_indent_guides: bool,
 }
 
 fn default_statement_font_size() -> f32 {
@@ -248,6 +252,8 @@ impl Default for AppConfig {
             gemini_api_key: String::new(),
             gemini_model: default_gemini_model(),
             auto_generate_ai: true,
+            var_colors: true,
+            show_indent_guides: true,
         }
     }
 }
