@@ -39,10 +39,9 @@ Solving LeetCode in a browser tab eats hundreds of megabytes of RAM and stutters
 - **Semantic syntax highlighting & per-variable colors** — every variable gets a deterministic theme-harmonized color, plus distinct colors for **keywords**, **functions**, **types/classes**, **parameters**, **properties**, **operators**, **strings**, **f-string `{expr}`**, **comments**, and **numbers**
 - **Interactive coding arena** — live active-variable HUD pill (`● nums ×4`), occurrence highlighting across the file, **rainbow brackets** with active matching-pair glow, **4-space vertical indent guides**, **active-line highlight bar**, generous **1.48× line spacing**, inline **color legend**, `−/+` font controls, **`Var Colors` / `Guides` toggles**, and one-click **`Tidy`** formatting
 - **Smart auto-indent on `Enter`** — preserves indentation and auto-indents **+4 spaces** after `:` (Python) or `{` (brace languages)
-- **Multi-line `Tab` / `Shift+Tab`** indent & dedent + **Smart `Backspace`** (deletes 4 spaces at once)
-- **Auto-closing pairs** for `()`, `[]`, `{}`, `""`, `''`
-- **Active line highlight** in the line-number gutter + live **`Ln X, Col Y`** status bar
-- **Comment toggle** (`Ctrl+/`), **Duplicate line** (`Ctrl+D`), **Delete line** (`Ctrl+Shift+K`)
+- **Multi-line `Tab` / `Shift+Tab`** indent & dedent (cleanly consumes `Tab` — no double-tabbing or overwritten selections!) + **Smart `Backspace`** (snaps back to 4-space stops & deletes empty pairs)
+- **Auto-closing pairs & selection wrapping** for `()`, `[]`, `{}`, `""`, `''` (plus overtype closing delimiters & `{|}` Enter expansion)
+- **Move lines** (`Alt+Up` / `Alt+Down`), **Comment toggle** (`Ctrl+/`), **Duplicate block** (`Ctrl+D`), **Delete block** (`Ctrl+Shift+K`)
 - **Command Palette (`Ctrl+Shift+P`)** — fuzzy-search every action and theme
 - **Debounced auto-saved drafts** per problem & language (`~/.local/share/adi-code/drafts/`)
 
@@ -112,7 +111,7 @@ cargo build --release
 
 1. Open **Account** (top-right) → **Gemini AI Solutions**.
 2. Paste your Google AI Studio Gemini API key *(or export `GEMINI_API_KEY` in your shell)*.
-3. Choose a model (`gemini-2.5-flash` default). Generation is **on-demand only by default** — Gemini is called only when you click **`✨ Generate Answer`** or **`🔍 Check`** (so your API quota is never wasted automatically). An optional **Auto** toggle is available if you ever want auto-generation.
+3. Choose a model (`gemini-2.5-flash` default). Generation is **strictly button-only** — Gemini is **never** called automatically when opening a problem or switching languages; it runs only when you click **`✨ Generate Answer`** or **`🔍 Check`**.
 4. Generated answers are cached locally in `~/.local/share/adi-code/ai_solutions/`, and your API key is stored locally only in `~/.config/adi-code/config.json` (`0600` permissions).
 
 ---

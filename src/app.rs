@@ -555,17 +555,13 @@ impl AdiCodeApp {
             if let Some(cached) = ai::load_cached_solution(&slug, &lang) {
                 self.ai_solution = Some(cached);
                 self.ai_error = None;
-                self.ai_loading = false;
-                self.ai_in_flight_key = None;
-                return;
+            } else {
+                self.ai_solution = None;
+                self.ai_error = None;
             }
-            self.ai_solution = None;
-            self.ai_error = None;
-            if !self.config.auto_generate_ai || !ai::has_api_key(&self.config) {
-                self.ai_loading = false;
-                self.ai_in_flight_key = None;
-                return;
-            }
+            self.ai_loading = false;
+            self.ai_in_flight_key = None;
+            return;
         } else if !ai::has_api_key(&self.config) {
             self.ai_loading = false;
             self.ai_error = Some(
@@ -3219,15 +3215,49 @@ impl AdiCodeApp {
                                 job.wrap.max_width = wrap_width;
                                 ui.fonts(|f| f.layout_job(job))
                             };
+                            let scratch_id = ui.id().with("scratchpad_code_editor");
+                            let smart_mod = if ui.memory(|m| m.has_focus(scratch_id)) {
+                                editor::handle_smart_keys(
+                                    ui.ctx(),
+                                    scratch_id,
+                                    &mut self.config.scratchpad_code,
+                                    "python3",
+                                )
+                            } else {
+                                false
+                            };
+                            let enter_pressed = ui.memory(|m| m.has_focus(scratch_id))
+                                && ui.input(|i| {
+                                    i.key_pressed(Key::Enter)
+                                        && !i.modifiers.ctrl
+                                        && !i.modifiers.command
+                                });
                             let r = ui.add_sized(
                                 [ui.available_width(), pane_h],
                                 egui::TextEdit::multiline(&mut self.config.scratchpad_code)
+                                    .id(scratch_id)
                                     .font(mono.clone())
                                     .code_editor()
+                                    .lock_focus(true)
                                     .frame(false)
                                     .layouter(&mut layouter),
                             );
-                            if r.changed() {
+                            let mut extra_mod = smart_mod;
+                            if r.changed() && enter_pressed {
+                                extra_mod |= editor::apply_auto_indent_on_enter(
+                                    ui.ctx(),
+                                    scratch_id,
+                                    &mut self.config.scratchpad_code,
+                                    "python3",
+                                );
+                            } else if r.changed() && !smart_mod {
+                                extra_mod |= editor::apply_auto_pair(
+                                    ui.ctx(),
+                                    scratch_id,
+                                    &mut self.config.scratchpad_code,
+                                );
+                            }
+                            if r.changed() || extra_mod {
                                 self.scratchpad_dirty = true;
                             }
                         });
@@ -3622,9 +3652,10 @@ impl AdiCodeApp {
                         });
                 });
 
-                ui.checkbox(
-                    &mut self.config.auto_generate_ai,
-                    "Auto-generate AI answer when opening a problem (off by default to save quota)",
+                ui.label(
+                    RichText::new("On-demand only: Gemini is called ONLY when you click Generate Answer or Check.")
+                        .size(11.5)
+                        .color(t.text_muted),
                 );
 
                 ui.add_space(4.0);
@@ -4011,13 +4042,11 @@ impl AdiCodeApp {
                 }
             }
 
-            if ui
-                .checkbox(&mut self.config.auto_generate_ai, "Auto")
-                .on_hover_text("Off by default to save API quota — click 'Generate Answer' when needed")
-                .changed()
-            {
-                let _ = config::save_config(&self.config);
-            }
+            ui.label(
+                RichText::new("On-demand only (no auto calls)")
+                    .size(11.0)
+                    .color(t.text_muted),
+            );
         });
 
         ui.add_space(6.0);
@@ -4777,12 +4806,14 @@ impl AdiCodeApp {
                     ("Ctrl + B", "Toggle Question Bank"),
                     ("Ctrl + `", "Open Integrated Terminal"),
                     ("Ctrl + S", "Save draft & notes"),
-                    ("Tab / Shift + Tab", "Indent / dedent selected lines"),
+                    ("Tab / Shift + Tab", "Indent / dedent selected block"),
+                    ("Alt + Up / Down", "Move line or selected block"),
                     ("Ctrl + /", "Toggle line comment (# or //)"),
-                    ("Ctrl + D", "Duplicate current line"),
-                    ("Ctrl + Shift + K", "Delete current line"),
-                    ("Enter", "Smart auto-indent (+4 after : or {)"),
-                    ("Backspace", "Smart dedent (4 spaces)"),
+                    ("Ctrl + D", "Duplicate line or selected block"),
+                    ("Ctrl + Shift + K", "Delete line or selected block"),
+                    ("Enter", "Smart auto-indent (+4 after : or {, expands {})"),
+                    ("Backspace", "Smart dedent (4 spaces) & delete empty pairs"),
+                    ("( [ { \" '", "Auto-close or wrap selected text"),
                     ("Ctrl + Scroll", "Zoom ONLY the hovered panel"),
                     ("Ctrl + 0", "Reset hovered panel zoom"),
                     ("Esc", "Close palette / zoom / modal"),
